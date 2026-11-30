@@ -96,7 +96,8 @@ def list_events(year: int) -> list[str]:
     base = root / str(year) if root else None
     if not base or not base.is_dir():
         return []
-    return sorted(p.name for p in base.iterdir() if p.is_dir())
+    # an event folder holds session folders that hold session_laptimes.json (skips cache/, images/ ...)
+    return sorted(p.name for p in base.iterdir() if p.is_dir() and any(p.glob("*/session_laptimes.json")))
 
 
 def _first_date(year: int, event: str):
