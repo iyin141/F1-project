@@ -128,3 +128,23 @@ When to delete Neon and the legacy `~/F1-project` folder (the switch-over itself
 - Stewards `/stewards`: loads; POST `/api/assistant/ask` returns 406 from the browser. A curl POST with the key and a JSON body returns 200, so the difference is probably the browser's headers or body (not diagnosed). Three of four suggestion chips timed out on click; the input was not tested.
 
 **Open problems:** live mode in the browser is unauthenticated (401 on every data call), so the frontend cannot show race data on the public domain; the stewards POST 406; race hub LCP is about 2.7 times over budget. The frontend image is still `adb9f2a678f7`, so the rerun on agent 1's rebuilt image is pending.
+
+## Update 2026-11-30
+
+**App takedown.** The VM-hosted copy of the app was taken down (commit e97d509). The app is served only from Vercel at `https://app.f1controlroomdocs.com`; the API stays on the VM.
+
+**Lighthouse on the live race hub** (`https://app.f1controlroomdocs.com/race/2024/8`, Lighthouse 12.8.2, mobile, simulated 4G, run in the Playwright 1.56.1 container on the VM, 5 runs). LCP per run: 4955, 6642, 6957, 3954, 5230 ms. **Median 5230 ms against the 2500 ms budget: still over budget.** The earlier 6799 ms (3 runs, above) was measured on the VM stack at `127.0.0.1:8088`, not the live site. On every live run the LCP element is the amber site-notice banner (`div role="status"`). The audit points at:
+1. Render delay after JavaScript (3.4 to 6.4 s), with 5.2 s of main-thread work, 3.0 s of boot-up and 204 KiB of unused JavaScript.
+2. Server response of 600 ms (TTFB), plus a 105 ms preconnect opportunity.
+
+Raw JSON: `/home/ubuntu/lh-live/lh-race-1.json` to `lh-race-5.json` on the VM.
+
+**Live Playwright e2e** against `https://app.f1controlroomdocs.com` (specs from `origin/v2/ui` at 9f5294a): stewards citation stream, stewards dropped-stream reconnect, chaos calibration chart: 3 of 3 pass. 3D replay WebGL screenshot spec: 1 of 1 passes. Screenshots stay on the VM under `/home/ubuntu/ui-e2e-live/e2e/screenshots/`.
+
+**2024 R8 data (stack).** Race laps answer with 1,210 rows. The track-map answers 503 because FastF1 raises `KeyError '44'`. Not re-run today.
+
+**Chaos model.** `/api/chaos/model` returns calibration as `{}` where a string is expected. The frontend tolerates it since d70e5ef. The backend serializer fix is still open. Not re-checked today (the public API needs an API key).
+
+**TracingInsights provider** (`docs/v2/TRACINGINSIGHTS.md`). Provider, FastF1 fallback, `X-Data-Source` header and CORS `x-api-key` are in place; unit tests pass (16, per `docs/v2/PROGRESS_2026-11-30.md`). 2022 compared with FastF1: identical laps, best laps, weather and race control in all three sessions compared. 2020 R1 answers from TracingInsights on `api.f1controlroomdocs.com`. Open: the 2018 and 2019 pulls (still running at the last note) and a gap-season test through the stack.
+
+**MCP and the five stewards questions** are as recorded under 2026-11-30 in the README DEFERRED-VM table; not re-run in this update.
