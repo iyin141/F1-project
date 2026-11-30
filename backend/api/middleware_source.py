@@ -46,7 +46,7 @@ class DataSourceMiddleware:
         year, rnd = int(found[1]), int(found[2])
         source = tracinginsights.sources_used.get((year, rnd)) or _disk_source(year, rnd)
         response["X-Data-Source"] = source
-        if "application/json" in response.get("Content-Type", "") and not getattr(response, "streaming", False):
+        if response.status_code == 200 and "application/json" in response.get("Content-Type", "") and not getattr(response, "streaming", False):
             try:
                 body = json.loads(response.content)
             except ValueError:
