@@ -441,6 +441,10 @@ class FallbackSession:
                 laps = self._real.laps
                 if laps is None or len(laps) == 0:
                     raise RuntimeError("FastF1 returned no laps")
+            if kwargs.get("telemetry", True) and not (
+                getattr(self._real, "_car_data", None) and getattr(self._real, "_pos_data", None)
+            ):
+                self._switch()  # laps but no car/position data (live feed now needs an F1 login)
         except Exception:  # any FastF1 failure may be covered by TracingInsights
             if self._switch():
                 return None

@@ -557,7 +557,7 @@ class UnifiedFullSessionAPIView(APIView):
                 _session_end = getattr(session, 'date', None)
                 if _session_end is not None:
                     if getattr(_session_end, 'tzinfo', None) is None:
-                        _session_end = make_aware(_session_end)
+                        _session_end = timezone.make_aware(_session_end)
                     if _session_end < timezone.now():
                         logger.info('event=api_live_fetch_success source=unified_session year=%s round=%s session=%s available_types=%s', year, round_number, session_name, available_data)
                         for data_type in available_data:

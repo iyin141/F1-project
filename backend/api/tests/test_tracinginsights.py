@@ -112,12 +112,28 @@ def test_wrapper_falls_back_when_fastf1_load_fails_or_session_missing():
         assert s.data_source == "tracinginsights"
 
 
+class _LapsOnly(_Real):
+    laps = pd.DataFrame({"LapNumber": [1]})
+
+
+class _Good(_LapsOnly):
+    _car_data = {"1": 1}
+    _pos_data = {"1": 1}
+
+
 def test_wrapper_keeps_fastf1_when_it_has_data():
-    class Good(_Real):
-        laps = pd.DataFrame({"LapNumber": [1]})
-    s = _get(Good())(2022, 1, "R")
+    s = _get(_Good())(2022, 1, "R")
     s.load()
     assert s.data_source == "fastf1" and len(s.laps) == 1
+
+
+def test_wrapper_falls_back_when_fastf1_has_laps_but_no_telemetry():
+    s = _get(_LapsOnly())(2022, 1, "R")
+    s.load()
+    assert s.data_source == "tracinginsights" and len(s.laps) > 900
+    s = _get(_LapsOnly())(2022, 1, "R")
+    s.load(telemetry=False)  # caller does not need telemetry: stay on FastF1
+    assert s.data_source == "fastf1"
 
 
 def test_wrapper_prefer_mode_and_no_data_anywhere(monkeypatch):
