@@ -72,4 +72,9 @@ else:
 		from api.session.f1auth import apply_auth_mode
 		logger.info('FastF1 auth mode: %s', apply_auth_mode(os.environ.get('FASTF1_AUTH'), token_manager, F1AuthError))
 
+	# TracingInsights fallback (off unless TRACINGINSIGHTS_DIR is set): see api/session/tracinginsights.py
+	from api.session import tracinginsights as _ti
+
+	fastf1.get_session = _ti.wrap_get_session(fastf1.get_session)
+
 __all__ = ["fastf1"]

@@ -73,7 +73,13 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'api.middleware_source.DataSourceMiddleware',  # X-Data-Source / data_source when TracingInsights is configured
 ]
+
+# Browsers send x-api-key; without it the preflight for the app's calls is rejected.
+from corsheaders.defaults import default_headers as _cors_default_headers
+CORS_ALLOW_HEADERS = (*_cors_default_headers, 'x-api-key')
+CORS_EXPOSE_HEADERS = ['X-Data-Source']
 
 ROOT_URLCONF = 'f1_project.urls'
 
