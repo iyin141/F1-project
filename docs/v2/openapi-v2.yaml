@@ -2967,6 +2967,11 @@ components:
           type: array
           items:
             type: object
+            properties:
+              calibration:
+                type: string
+                nullable: true
+                description: comma-joined distinct calibration methods (isotonic, identity), "none fitted" when the run holds no fits; null for non-Kumo runs
             additionalProperties: {}
         backtest:
           type: object

@@ -272,11 +272,17 @@ def driver_profile(code) -> dict:
             "tendencies": out}
 
 
+def _calibration_label(cal: dict) -> str:
+    """ModelRun.calibration is a dict of per-cell fits ({"race|x": {"method": ...}}); the API reports its distinct methods as text."""
+    methods = sorted({v.get("method") for v in (cal or {}).values() if isinstance(v, dict) and v.get("method")})
+    return ", ".join(methods) if methods else "none fitted"
+
+
 def _run_row(run) -> dict:
     m = run.metrics or {}
     return {"id": run.id, "model": run.model, "size": run.size, "race_key": run.race_key, "context_rows": run.context_rows, "git_sha": run.git_sha,
             "updated": run.created_at.isoformat(), "calibrated": m.get("calibrated"), "interval": m.get("interval"),
-            "calibration": run.calibration if run.model.startswith("kumo") else None}
+            "calibration": _calibration_label(run.calibration) if run.model.startswith("kumo") else None}
 
 
 def model_page() -> dict:

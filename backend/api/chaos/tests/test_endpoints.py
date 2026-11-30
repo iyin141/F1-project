@@ -223,6 +223,13 @@ def test_driver_profile_is_a_tendency_with_a_wide_interval(client, stored):
 
 # ---- model page ----------------------------------------------------------------------------------------------------------------------------
 
+def test_calibration_label_is_a_string_of_distinct_methods():
+    assert S._calibration_label({}) == "none fitted"
+    assert S._calibration_label({"race|a": {"method": "isotonic"}, "race|b": {"method": "isotonic"}}) == "isotonic"
+    assert S._calibration_label({"race|a": {"method": "isotonic"}, "race|b": {"method": "identity"}}) == "identity, isotonic"
+    assert S._calibration_label({"race|a": {"method": "identity"}, "x": "junk"}) == "identity"
+
+
 def test_model_page_empty_then_populated(client, db):
     assert ok(client, "/api/chaos/model/") == {"current_runs": [], "backtest": None}
 
@@ -235,7 +242,7 @@ def test_model_page_lists_runs_backtest_and_calibration(client, with_kumo):
     caches["default"].clear()
     d = ok(client, "/api/chaos/model/")
     assert [r["model"] for r in d["current_runs"]] == ["kumo_tabular_calibrated", "kumo_tabular", "beta_binomial"]
-    assert d["current_runs"][0]["calibration"] and d["current_runs"][0]["calibrated"] is False
+    assert d["current_runs"][0]["calibration"] == "identity" and d["current_runs"][0]["calibrated"] is False  # a string, not the raw fit dict
     bt = d["backtest"]
     assert bt["seasons"] == [2020, 2021, 2022, 2023] and bt["canada_check"]["ok"] is None
     cell = bt["results"]["beta_binomial"]["race|sc_vsc_red"]
