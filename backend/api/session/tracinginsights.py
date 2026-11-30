@@ -12,7 +12,6 @@ Field mapping and known gaps: docs/v2/TRACINGINSIGHTS.md.
 """
 from __future__ import annotations
 
-import contextvars
 import json
 import os
 from datetime import timedelta
@@ -24,16 +23,15 @@ import pandas as pd
 
 SOURCE = "tracinginsights"
 
-# sources used while handling the current request (read by api.middleware_source)
-sources_used = contextvars.ContextVar("ti_sources_used", default=None)
+# Source that last served each (year, round); read by api.middleware_source. Loads can run in other
+# threads, so this is a plain dict, not a context variable.
+sources_used: dict = {}
 
 
-def note_source(name: str) -> None:
-    used = sources_used.get()
-    if used is None:
-        used = set()
-        sources_used.set(used)
-    used.add(name)
+def note_source(name: str, year=None, gp=None) -> None:
+    if year is not None and str(gp).isdigit():
+        sources_used[(int(year), int(gp))] = name
+
 
 # FastF1 identifier -> candidate TracingInsights session folder names
 SESSION_DIRS = {
@@ -428,7 +426,7 @@ class FallbackSession:
         if session is None:
             return False
         self.__dict__.update(_active=session, data_source=SOURCE)
-        note_source(SOURCE)
+        note_source(SOURCE, self._year, self._gp)
         return True
 
     def load(self, **kwargs):
@@ -438,7 +436,7 @@ class FallbackSession:
             if self._real is None:
                 raise RuntimeError("FastF1 has no such session")
             self._real.load(**kwargs)
-            note_source("fastf1")
+            note_source("fastf1", self._year, self._gp)
             if kwargs.get("laps", True):
                 laps = self._real.laps
                 if laps is None or len(laps) == 0:
