@@ -4,6 +4,15 @@ FastF1 stays the primary source. When FastF1 has no usable data for a session (l
 TracingInsights files instead and answers on the same URLs with the same response shapes. The response says which source
 answered: header `X-Data-Source: fastf1|tracinginsights` and, for JSON objects, a `data_source` key.
 
+## Source tag on responses
+
+`api/middleware_source.py` sets the tag for `/<year>/<round>/` URLs. The process that loaded the session registers its source;
+when nothing is registered (answer served from the cache or DB filled by a worker), the source is decided from disk:
+`tracinginsights` when `TRACINGINSIGHTS_DIR` is set, TracingInsights has the race (`available(year, round, "R")`) and FastF1's
+cache (`backend/f1_cache/<year>/`, `/app/f1_cache` in the container) has no loaded session for that event; otherwise `fastf1`.
+A FastF1 folder counts only when it holds `car_data.ff1pkl` (a failed load leaves a folder without it). Event match is by name,
+ignoring case, spaces, punctuation and the date prefix of the folder name.
+
 ## Switch
 
 | Variable | Meaning |
@@ -45,7 +54,6 @@ Round number -> event folder: chronological order of the non-testing events (or 
 - Mini sectors (`ms1-3`) and per-lap weather columns are not mapped.
 - `Telemetry.add_distance` is a no-op (Distance is already in the files); `merge_channels` returns a copy.
 - Weather has about one sample per minute, as in FastF1.
-- Jobs that run in Celery workers store results in the database; the `data_source` tag only reaches responses served in the same request.
 
 ## Comparison with FastF1 (2022, both sources, run on the VM 2026-11-30)
 

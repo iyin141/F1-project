@@ -1,4 +1,5 @@
 """Unit tests for the TracingInsights provider and the FastF1 fallback wrapper (fixture: 2022 Abu Dhabi race)."""
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -130,3 +131,52 @@ def test_wrapper_prefer_mode_and_no_data_anywhere(monkeypatch):
         _get(None)(2022, 1, "Q")  # TracingInsights lacks it too: original error surfaces
     monkeypatch.delenv("TRACINGINSIGHTS_DIR")
     assert _get(Good())(2022, 1, "R").laps.shape[0] == 1  # mode off: plain FastF1 session
+
+
+# --- X-Data-Source / data_source header (api.middleware_source) ---
+from django.http import JsonResponse
+from django.test import RequestFactory
+
+from api import middleware_source
+
+
+def _tag(monkeypatch, tmp_path, path="/api/analysis/races/2022/1/laps/", registered=None):
+    monkeypatch.setattr(ti, "sources_used", dict(registered or {}))
+    monkeypatch.setattr(middleware_source, "FASTF1_CACHE", tmp_path)
+    mw = middleware_source.DataSourceMiddleware(lambda request: JsonResponse({"laps": []}))
+    return mw(RequestFactory().get(path))
+
+
+def test_header_from_disk_when_nothing_registered(monkeypatch, tmp_path):
+    r = _tag(monkeypatch, tmp_path)  # FastF1 cache empty, TracingInsights has the race
+    assert r["X-Data-Source"] == "tracinginsights"
+    assert json.loads(r.content)["data_source"] == "tracinginsights"
+
+
+def test_fastf1_when_cache_holds_the_event(monkeypatch, tmp_path):
+    (tmp_path / "2022" / "2022-12-11_Abu_Dhabi_Grand_Prix" / "2022-12-11_Race").mkdir(parents=True)
+    (tmp_path / "2022" / "2022-12-11_Abu_Dhabi_Grand_Prix" / "2022-12-11_Race" / "car_data.ff1pkl").touch()
+    assert _tag(monkeypatch, tmp_path)["X-Data-Source"] == "fastf1"
+
+
+def test_partial_fastf1_folder_does_not_count(monkeypatch, tmp_path):
+    race = tmp_path / "2022" / "2022-12-11_Abu_Dhabi_Grand_Prix" / "2022-12-11_Race"
+    race.mkdir(parents=True)
+    (race / "session_info.ff1pkl").touch()  # failed load: no car data
+    assert _tag(monkeypatch, tmp_path)["X-Data-Source"] == "tracinginsights"
+
+
+def test_registered_tag_wins_over_disk(monkeypatch, tmp_path):
+    assert _tag(monkeypatch, tmp_path, registered={(2022, 1): "fastf1"})["X-Data-Source"] == "fastf1"
+
+
+def test_no_dir_or_no_race_means_fastf1(monkeypatch, tmp_path):
+    monkeypatch.delenv("TRACINGINSIGHTS_DIR")
+    assert _tag(monkeypatch, tmp_path)["X-Data-Source"] == "fastf1"
+    monkeypatch.setenv("TRACINGINSIGHTS_DIR", str(FIXTURES))
+    assert _tag(monkeypatch, tmp_path, path="/api/analysis/races/2019/1/laps/")["X-Data-Source"] == "fastf1"
+
+
+def test_only_year_round_urls_are_tagged(monkeypatch, tmp_path):
+    r = _tag(monkeypatch, tmp_path, path="/api/docs/")
+    assert "X-Data-Source" not in r
