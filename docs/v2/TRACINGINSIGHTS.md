@@ -1,6 +1,7 @@
 # TracingInsights data provider
 
-FastF1 stays the primary source. When FastF1 has no usable data for a session (load fails, or no laps), the API reads the
+FastF1 stays the primary source. When FastF1 has no usable data for a session (load fails, no laps, or laps without car or
+position data when the caller asked for telemetry, which is how sessions look since the live feed needs an F1 login), the API reads the
 TracingInsights files instead and answers on the same URLs with the same response shapes. The response says which source
 answered: header `X-Data-Source: fastf1|tracinginsights` and, for JSON objects, a `data_source` key.
 
@@ -72,4 +73,5 @@ position streams) and a lap `Distance` 0.1 to 0.2 % longer (5347 vs 5336 m). Exp
 ## Coverage on the VM (FastF1 cache vs TracingInsights)
 
 FastF1 cache holds 2021 to 2026 (plus 2010 to 2017 partial); TracingInsights adds the gap seasons. Pulled so far: 2022 (all 22 races
-+ pre-season test), 2021 (partial, not needed: FastF1 has it), 2020, 2019, 2018 in progress (about 17 GB each, 25 GB free-disk floor).
++ pre-season test), 2021 (partial, not needed: FastF1 has it), 2020, 2019, 2018, and on 2026-11-30 2024 and 2026 (FastF1 cache lacks
+car/position data for 2024 rounds 1-9 and most 2026 rounds; 2024 R8 track map now builds from TracingInsights). 25 GB free-disk floor.
