@@ -187,6 +187,29 @@ services:
     command: celery -A f1_project worker -Q rag -c 2 --pool=prefork -n worker_rag@%h --loglevel=info
     deploy: { resources: { limits: { memory: 1g } } }
 
+  # Stewards MCP server (stdio, read-only tools; backend/stewards_mcp/server.py). Uses the rag image because the
+  # MCP SDK and the retrieval embedder live there, not in the API image. No host port: clients reach it with
+  # `docker compose exec -i mcp ...` or by running their own stdio child (see VM_TESTING.md section 7).
+  # stdin_open keeps the stdio transport from reaching EOF and exiting, which would make the restart policy loop.
+  mcp:
+    image: f1-control-room-rag:latest
+    env_file: .env
+    environment:
+      <<: *w-env-t1
+      STEWARDS_MODEL_CACHE: /stewards/models
+      STEWARDS_DATA_DIR: /stewards/data
+      HF_HUB_OFFLINE: "1"
+    working_dir: /app
+    command: ["python", "stewards_mcp/server.py"]
+    stdin_open: true
+    healthcheck: { disable: true }   # the image HEALTHCHECK probes uvicorn on 8000; this process has no HTTP port
+    volumes:
+      - stewards_models:/stewards/models
+      - stewards_data:/stewards/data
+    depends_on:
+      postgres: { condition: service_healthy }
+    deploy: { resources: { limits: { memory: 1g } } }
+
   beat:
     <<: *backend
     command: celery -A f1_project beat --loglevel=info --schedule /tmp/celerybeat-schedule

@@ -239,7 +239,7 @@ Seven read-only tools over stored data, stdio transport (MCP Python SDK v2, `mcp
 cd backend && python stewards_mcp/server.py    # register in an MCP host as: command "python", args ["stewards_mcp/server.py"], cwd backend
 ```
 
-It is not a permanent compose service; an on-demand `mcp` profile block is drafted in A3 3e but not wired into `docker-compose.yml`. The folder is named `stewards_mcp` because a package called `mcp` would shadow the SDK (A0 0d, A3 3e).
+It is also a compose service, `mcp` (rag image, no host port, stdin kept open so the stdio server does not exit). The folder is named `stewards_mcp` because a package called `mcp` would shadow the SDK (A0 0d, A3 3e).
 
 ## Python client
 
@@ -303,9 +303,9 @@ Items that need the Oracle VM, real F1 data or a large download. The ordered pro
 | Re-run `populate_telemetry --force` to add the time channel to old rows | not run | A1 1c |
 | `assistant/ask` through nginx on the stack | **done 2026-11-25**: grounded cited answer (798 kg, article 4.1 page 45, $0.033, 37 s) and "Evidence not found." for an out-of-corpus question; 5 of 5 correct on five end-to-end questions ($0.17, median 31 s) | VM results, step 8 |
 | Reranker and embedding latency on arm64 | **measured 2026-11-25**: reranker 20 pairs median 4.35 s, 30 pairs 6.2 s on 2 busy cores (over the 3 s limit, so `STEWARDS_RERANK` stays 0); retrieval over 77 questions reproduces the PC numbers (RRF recall@8 0.870, with year filter 0.895) | VM results, step 8 |
-| Full corpus fetch (2022 Technical, 2024 Technical, 2026 Section C, more decisions) and the 10 race-data eval questions | corpus restored from the PC dump (615 sources, 387 ingested, 3,721 chunks); the live fetch of the missing regulations and five of the ten end-to-end questions were not run | VM results, step 8 |
+| Full corpus fetch (2022 Technical, 2024 Technical, 2026 Section C, more decisions) and the 10 race-data eval questions | corpus restored from the PC dump (615 sources, 387 ingested, 3,721 chunks); the live fetch of the missing regulations was not run; five more end-to-end questions (q060 q075 q093 q007 q077) were blocked on 2026-11-30 because the VM's Claude login had expired (no tokens left in the mounted login) | VM results, step 8 |
 | F1TV one-time login (`FASTF1_AUTH=token`) | steps written; needs a human to type the password | A0 0d |
-| MCP compose service | drafted, not wired | A3 3e |
+| MCP compose service | **done 2026-11-30**: `mcp` service in `docker-compose.yml` (rag image, stdio, no host port; VM override adds `restart: unless-stopped`); smoke test over the stdio client: 7 tools listed, document search and stored incidents answered | VM results, Stewards section |
 | Hero GIF for this README | not made (needs the UI) | `docs/v2/plans/01_F1_CONTROL_ROOM_BACKEND.md` |
 
 ## License

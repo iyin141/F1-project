@@ -267,7 +267,8 @@ import asyncio, json
 from mcp.client import Client
 from mcp.client.stdio import StdioServerParameters
 async def main():
-    p = StdioServerParameters(command="python", args=["stewards_mcp/server.py"], cwd="/app")
+    import os  # the stdio child gets only a minimal environment unless passed: Django needs SECRET_KEY etc.
+    p = StdioServerParameters(command="python", args=["stewards_mcp/server.py"], cwd="/app", env=dict(os.environ))
     async with Client(p) as c:
         print(sorted(t.name for t in (await c.list_tools()).tools))
         r = await c.call_tool("f1_search_documents", {"query": "penalty for causing a collision", "year": 2026, "limit": 2})
