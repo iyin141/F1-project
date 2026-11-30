@@ -100,6 +100,8 @@ class APIKeyAuthentication(BaseAuthentication):
                 is_active=True,
                 email="internal@f1api.internal",
                 request_count=0,
+                created_at=None,  # read by /api/auth/me/
+                last_used_at=None,
             )
             return (AnonymousUser(), synthetic)
 

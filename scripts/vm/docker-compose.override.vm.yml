@@ -1,0 +1,75 @@
+# VM-only override (auto-loaded by `docker compose` / `make`): the host nginx owns ports 80/443 for nine other apps, so the stack's nginx
+# listens on loopback 8088 until the switch-over (runbook step 11).
+services:
+  nginx:
+    restart: unless-stopped
+    ports: !override
+      - "127.0.0.1:8088:80"
+  worker-rag:
+    restart: unless-stopped
+    environment:
+      # .env sets CLAUDE_CONFIG_DIR to the HOST path (used for the bind mount); inside the container the login is at /home/app/.claude
+      CLAUDE_CONFIG_DIR: /home/app/.claude
+  web:
+    restart: unless-stopped
+    volumes:
+      - /home/ubuntu/f1-raw-data/ti-data:/data/ti:ro
+    environment:
+      TRACINGINSIGHTS_DIR: /data/ti
+      CLAUDE_CONFIG_DIR: /home/app/.claude
+  postgres:
+    restart: unless-stopped
+  redis-ratelimit:
+    restart: unless-stopped
+  redis-telemetry:
+    restart: unless-stopped
+  redis-broker:
+    restart: unless-stopped
+  redis-cache:
+    restart: unless-stopped
+  worker-t4:
+    restart: unless-stopped
+    environment:
+      TRACINGINSIGHTS_DIR: /data/ti
+    volumes:
+      - /home/ubuntu/f1-raw-data/ti-data:/data/ti:ro
+  worker-t5:
+    restart: unless-stopped
+    environment:
+      TRACINGINSIGHTS_DIR: /data/ti
+    volumes:
+      - /home/ubuntu/f1-raw-data/ti-data:/data/ti:ro
+  worker-ml:
+    restart: unless-stopped
+  worker-t6:
+    restart: unless-stopped
+    environment:
+      TRACINGINSIGHTS_DIR: /data/ti
+    volumes:
+      - /home/ubuntu/f1-raw-data/ti-data:/data/ti:ro
+  flower:
+    restart: unless-stopped
+  worker-t1:
+    restart: unless-stopped
+    environment:
+      TRACINGINSIGHTS_DIR: /data/ti
+    volumes:
+      - /home/ubuntu/f1-raw-data/ti-data:/data/ti:ro
+  worker-t3:
+    restart: unless-stopped
+    environment:
+      TRACINGINSIGHTS_DIR: /data/ti
+    volumes:
+      - /home/ubuntu/f1-raw-data/ti-data:/data/ti:ro
+  beat:
+    restart: unless-stopped
+  pgbackup:
+    restart: unless-stopped
+  worker-t2:
+    restart: unless-stopped
+    environment:
+      TRACINGINSIGHTS_DIR: /data/ti
+    volumes:
+      - /home/ubuntu/f1-raw-data/ti-data:/data/ti:ro
+  mcp:
+    restart: unless-stopped
