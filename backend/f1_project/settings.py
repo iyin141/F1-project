@@ -119,6 +119,8 @@ REST_FRAMEWORK = {
 }
 
 SPECTACULAR_SETTINGS = {
+    # redoc@latest (3.x) ships an ES-module bundle that breaks the classic <script> tag ("Cannot use 'import.meta' outside a module")
+    'REDOC_DIST': 'https://cdn.jsdelivr.net/npm/redoc@2.5.0',
     'TITLE': 'F1 Stats Dashboard API',
     'DESCRIPTION': (
         '> **Notice:** This project and its API documentation are being updated. F1 has changed how its data is authorized, so some races, telemetry and 3D-replay data may be missing or out of date, and some endpoints may change, until we finish adapting. Thank you for your patience.\n\n'
