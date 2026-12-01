@@ -54,9 +54,22 @@ async function appPage(b, path, width) {
   if (BANNER.test(body)) errs.push("maintenance banner still shown");
   const errText = (body.match(ERR_TEXT) || []).slice(0, 3);
   if (path === "/" && width > 800) {
-    const w = await p.locator("aside").first().evaluate((el) => el.getBoundingClientRect().width).catch(() => 0);
-    if (!(w > 0 && w <= 180)) errs.push(`sidebar width ${w}px`);
-    results.push({ area: "app", what: `sidebar width ${w}px`, ok: true });
+    // Collapsible sidebar: 240px full, 56px icon rail after the hamburger; content padding follows.
+    const dims = () => p.locator("aside").first().evaluate((el) => ({
+      w: Math.round(el.getBoundingClientRect().width),
+      pad: Math.round(parseFloat(getComputedStyle(el.parentElement.querySelector("aside ~ div")).paddingLeft)),
+    })).catch(() => ({ w: 0, pad: -1 }));
+    const open = await dims();
+    let closed = { w: 0, pad: -1 };
+    try {
+      await p.click('button[aria-label="Collapse sidebar"]', { timeout: 5000 });
+      await p.waitForTimeout(600);
+      closed = await dims();
+      await p.click('button[aria-label="Expand sidebar"]', { timeout: 5000 });
+    } catch (e) { errs.push("sidebar toggle: " + e.message.slice(0, 80)); }
+    const sbOk = open.w === 240 && open.pad === 240 && closed.w === 56 && closed.pad === 56;
+    if (!sbOk) errs.push(`sidebar open ${JSON.stringify(open)} closed ${JSON.stringify(closed)}`);
+    results.push({ area: "app", what: `sidebar open ${open.w}px/pad ${open.pad}, collapsed ${closed.w}px/pad ${closed.pad}`, ok: sbOk });
   }
   const r = { area: `app ${width}px`, path, status, tabs: tabs.length, consoleErrors: errs, failedRequests: [...new Set(bad)], errorText: errText };
   r.ok = status === 200 && !errs.length && !r.failedRequests.length && !errText.length;
@@ -78,6 +91,15 @@ async function appNav(b) {
   }
   const docs = await p.locator("aside a[target=_blank]").first().getAttribute("href").catch(() => null);
   results.push({ area: "app nav", what: `API DOCS link ${docs}`, ok: !!docs });
+  // Icon rail: the same links still navigate when collapsed.
+  try {
+    await p.click('button[aria-label="Collapse sidebar"]', { timeout: 5000 });
+    for (const href of links) {
+      await p.locator(`aside nav a[href='${href}']`).first().click({ timeout: 5000 });
+      await p.waitForURL((u) => (u.pathname + u.search).startsWith(href.split("?")[0]), { timeout: 20000 });
+    }
+    results.push({ area: "app nav", what: `collapsed rail: ${links.length} links navigate`, ok: true });
+  } catch (e) { results.push({ area: "app nav", what: "collapsed rail", ok: false, error: e.message.slice(0, 100) }); }
   await ctx.close();
 }
 

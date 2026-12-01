@@ -608,6 +608,12 @@ def _build_per_driver_views(parsed: ParsedSession, laps: pd.DataFrame, session) 
         if dc:
             parsed.tyre_by_driver.setdefault(dc, []).append(row)
 
+    def _int_or(v, default):
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return default
+
     # Build laps_by_driver from raw session.laps (matching _build_lap_data format)
     try:
         all_laps = session.laps
@@ -617,16 +623,16 @@ def _build_per_driver_views(parsed: ParsedSession, laps: pd.DataFrame, session) 
                 driver_laps = all_laps[all_laps["Driver"] == dc]
                 lap_list = []
                 for _, lap in driver_laps.iterrows():
-                    if lap.get("LapTime") is None or str(lap.get("LapTime")) == "NaT":
+                    if lap.get("LapTime") is None or str(lap.get("LapTime")) == "NaT" or _int_or(lap.get("LapNumber"), None) is None:
                         continue
                     lap_list.append({
-                        "lap_number": int(lap["LapNumber"]),
+                        "lap_number": _int_or(lap["LapNumber"], None),
                         "lap_time": str(lap["LapTime"]),
                         "sector1": str(lap.get("Sector1Time", "")),
                         "sector2": str(lap.get("Sector2Time", "")),
                         "sector3": str(lap.get("Sector3Time", "")),
                         "compound": str(lap.get("Compound", "")),
-                        "stint": int(lap.get("Stint", 0)),
+                        "stint": _int_or(lap.get("Stint"), 0),  # NaN in older seasons; one bad lap must not drop every driver after it
                         "is_personal_best": bool(lap.get("IsPersonalBest", False)),
                     })
                 parsed.laps_by_driver[dc_upper] = lap_list
