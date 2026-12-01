@@ -406,7 +406,8 @@ class AnalysisTelemetryOverlayAPIView(APIView):
             if sector_end:
                 cache_key += f':SE{sector_end}'
             cache_key += options.cache_suffix()
-            task_key = f'populate_telemetry_overlay:{year}:{round_number}:{session_name}:{driver_a}:{driver_b}'
+            # One task per parameter set: a lap-specific request must not wait on the all-laps task's stream.
+            task_key = f'populate_{cache_key}'
             return apply_to_stream(handle_data_request(cache_key=cache_key, db_fetch_fn=lambda: self._fetch_telemetry_overlay_data(year, round_number, session_name, driver_a, driver_b, lap_a, lap_b, limit_points, stride, sector_start, sector_end, options), task_fn=populate_telemetry_overlay, task_key=task_key, task_args=(year, round_number, session_name), task_kwargs={'driver_a': driver_a, 'driver_b': driver_b, 'lap_a': lap_a, 'lap_b': lap_b, 'limit_points': limit_points, 'stride': stride, 'sector_start': sector_start, 'sector_end': sector_end}, timeout=180), options)
         except ValueError as exc:
             return Response({'error': str(exc)}, status=400)

@@ -7,9 +7,24 @@ from api.services import pubsub
 from api.services import worker_utils
 from api.models import TaskRecord, DriverTelemetry
 from api.session.serializers import TelemetryOverlayResponseSerializer
+import time
 import traceback
 
 logger = logging.getLogger(__name__)
+
+
+def _wait_for_stored_overlay(args, timeout=150, poll=3):
+    """Poll the stored telemetry until the session cache task for this session finishes."""
+    from api.services.analysis import fetch_telemetry_overlay
+    key = f"telemetry_session_cache:{int(args['year'])}:{int(args['round_number'])}:{str(args['session']).upper()}"
+    deadline = time.monotonic() + timeout
+    while True:
+        rec = TaskRecord.objects.filter(task_key=key).order_by("-id").first()
+        done = rec is None or rec.status not in ("pending", "running")
+        payload = fetch_telemetry_overlay(**args)
+        if payload is not None or done or time.monotonic() > deadline:
+            return payload
+        time.sleep(poll)
 
 
 @shared_task(bind=True, max_retries=0, queue="tier4_telemetry", ack_late=True)
@@ -36,7 +51,7 @@ def populate_telemetry_overlay(
         from api.session.serializers import TelemetryOverlayResponseSerializer
         
         # Step 1: Compute analysis (blocks and loads FastF1 if DB miss)
-        analysis_payload = extract_telemetry_overlay(
+        args = dict(
             year=year,
             round_number=round_number,
             session=session_type,
@@ -49,6 +64,11 @@ def populate_telemetry_overlay(
             sector_start=kwargs.get("sector_start"),
             sector_end=kwargs.get("sector_end"),
         )
+        analysis_payload = extract_telemetry_overlay(**args)
+        if not (analysis_payload.get("meta") or {}).get("can_proceed"):
+            # FastF1 live timing refused (e.g. no F1 login). The session cache task stores the
+            # same telemetry from the fallback source; serve that instead of an empty overlay.
+            analysis_payload = _wait_for_stored_overlay(args) or analysis_payload
         analysis_payload = _ensure_payload_meta_checklist(analysis_payload, ["telemetry"], [])
         
         # Step 2: Serialize

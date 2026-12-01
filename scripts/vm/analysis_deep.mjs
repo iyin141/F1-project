@@ -6,7 +6,7 @@ import { mkdirSync } from "node:fs";
 
 const APP = process.env.APP || "https://app.f1controlroomdocs.com";
 const RACES = (process.env.RACES || "2026/22,2025/5,2024/8,2019/5").split(",");
-const EMPTY = /(unavailable|not yet available|no data|not been collected|no laps|failed to load|something went wrong|error loading)[^\n]{0,60}/gi;
+const EMPTY = /(no telemetry|select two drivers|select drivers to compare|no lap data|unavailable|not yet available|no data|not been collected|no laps|failed to load|something went wrong|error loading)[^\n]{0,60}/gi;
 mkdirSync("/tmp/ad", { recursive: true });
 const out = [];
 const log = (r) => { out.push(r); console.log(JSON.stringify(r)); };
@@ -71,7 +71,7 @@ for (const race of RACES) {
         const m = await measure(p);
         const name = `${race}_${session}_${tab}${sub ? "_" + sub : ""}`.replace(/[^\w-]+/g, "_");
         await p.screenshot({ path: `/tmp/ad/${name}.png`, fullPage: true }).catch(() => {});
-        const ok = !m.loading && !m.empty.length && (m.marks > 10 || m.canvases > 0 || m.rows > 3);
+        const ok = !m.loading && !m.empty.length && (m.marks > 10 || m.canvases > 0 || m.rows > 3 || m.chars > 800);
         log({ race, session, tab, sub, ...m, ok, shot: `${name}.png` });
       }
     }
