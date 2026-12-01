@@ -1,4 +1,4 @@
-from api.workers.tier1_instant.refresh_current_season import jolpica_rows, results_incomplete
+from api.workers.tier1_instant.refresh_current_season import jolpica_qualifying_rows, jolpica_rows, results_incomplete
 
 JOLPICA_RACE = {
     "date": "2026-11-29",
@@ -19,6 +19,14 @@ def test_jolpica_rows_map_to_stored_format():
                  "points": 25, "status": "Finished", "grid_position": 2, "laps": 57, "gap": "LEADER",
                  "fastest_lap": "1:25.407", "fastest_lap_of_race": True}
     assert b["gap"] == "+2.345" and b["fastest_lap_of_race"] is False and b["points"] == 18
+
+
+def test_jolpica_qualifying_rows():
+    (row,) = jolpica_qualifying_rows({"QualifyingResults": [
+        {"number": "63", "position": "1", "Q1": "1:20.1", "Q2": "1:19.8", "Q3": "1:19.5",
+         "Driver": {"givenName": "George", "familyName": "Russell"}, "Constructor": {"name": "Mercedes"}}]})
+    assert row == {"position": 1, "driver_number": 63, "driver_name": "George Russell", "team": "Mercedes",
+                   "q1_time": "1:20.1", "q2_time": "1:19.8", "q3_time": "1:19.5"}
 
 
 def test_results_incomplete():

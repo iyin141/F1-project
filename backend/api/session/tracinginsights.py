@@ -409,6 +409,13 @@ def open_session(year: int, gp, identifier: str, event_name: str | None = None) 
     return TISession(year, folder.parent.name, identifier, folder, rnd)
 
 
+def _has_rows(value) -> bool:
+    """dict (car/position data per driver) or DataFrame (weather, messages) holding something."""
+    if value is None:
+        return False
+    return not value.empty if hasattr(value, "empty") else bool(value)
+
+
 class FallbackSession:
     """Wraps a FastF1 session (or None); switches to TracingInsights when FastF1 has no usable data."""
 
@@ -441,10 +448,12 @@ class FallbackSession:
                 laps = self._real.laps
                 if laps is None or len(laps) == 0:
                     raise RuntimeError("FastF1 returned no laps")
-            if kwargs.get("telemetry", True) and not (
-                getattr(self._real, "_car_data", None) and getattr(self._real, "_pos_data", None)
-            ):
-                self._switch()  # laps but no car/position data (live feed now needs an F1 login)
+            # Laps but a requested stream missing (the live feed now needs an F1 login): use TracingInsights if it has the race.
+            wanted = {"telemetry": ("_car_data", "_pos_data"), "weather": ("_weather_data",),
+                      "messages": ("_race_control_messages",)}
+            if any(kwargs.get(flag, True) and not all(_has_rows(getattr(self._real, a, None)) for a in attrs)
+                   for flag, attrs in wanted.items()):
+                self._switch()
         except Exception:  # any FastF1 failure may be covered by TracingInsights
             if self._switch():
                 return None

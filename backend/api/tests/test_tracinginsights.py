@@ -116,9 +116,23 @@ class _LapsOnly(_Real):
     laps = pd.DataFrame({"LapNumber": [1]})
 
 
-class _Good(_LapsOnly):
+class _NoMessages(_LapsOnly):
     _car_data = {"1": 1}
     _pos_data = {"1": 1}
+    _weather_data = pd.DataFrame({"AirTemp": [20.0]})
+
+
+class _Good(_NoMessages):
+    _race_control_messages = pd.DataFrame({"Message": ["GREEN LIGHT"]})
+
+
+def test_wrapper_falls_back_when_messages_are_missing():
+    s = _get(_NoMessages())(2022, 1, "R")
+    s.load()
+    assert s.data_source == "tracinginsights"
+    s = _get(_NoMessages())(2022, 1, "R")
+    s.load(messages=False)
+    assert s.data_source == "fastf1"
 
 
 def test_wrapper_keeps_fastf1_when_it_has_data():
@@ -132,7 +146,7 @@ def test_wrapper_falls_back_when_fastf1_has_laps_but_no_telemetry():
     s.load()
     assert s.data_source == "tracinginsights" and len(s.laps) > 900
     s = _get(_LapsOnly())(2022, 1, "R")
-    s.load(telemetry=False)  # caller does not need telemetry: stay on FastF1
+    s.load(telemetry=False, weather=False, messages=False)  # caller needs laps only: stay on FastF1
     assert s.data_source == "fastf1"
 
 

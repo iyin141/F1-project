@@ -61,13 +61,32 @@ def jolpica_rows(race: dict) -> list[dict]:
     return rows
 
 
-def fetch_jolpica_race(year: int, round_number: int, race_date: str | None):
-    """Jolpica race for (year, round), or None. The date must match within a day, so a schedule that numbers
-    rounds differently can never attach another race's results."""
-    resp = requests.get(JOLPICA_RESULTS_URL.format(year=year, round=round_number), headers=HEADERS, timeout=20)
+def jolpica_qualifying_rows(race: dict) -> list[dict]:
+    """Map one Jolpica/Ergast qualifying table to the stored qualifying row format."""
+    rows = []
+    for r in race.get("QualifyingResults", []):
+        d = r.get("Driver", {})
+        rows.append({
+            "position": _to_int(r.get("position")),
+            "driver_number": _to_int(r.get("number")),
+            "driver_name": f"{d.get('givenName', '')} {d.get('familyName', '')}".strip(),
+            "team": (r.get("Constructor") or {}).get("name", "Unknown"),
+            "q1_time": r.get("Q1") or None,
+            "q2_time": r.get("Q2") or None,
+            "q3_time": r.get("Q3") or None,
+        })
+    return rows
+
+
+def fetch_jolpica_race(year: int, round_number: int, race_date: str | None, kind: str = "results"):
+    """Jolpica race for (year, round), or None. kind is "results" or "qualifying". The date must match within a
+    day, so a schedule that numbers rounds differently can never attach another race's results."""
+    url = JOLPICA_RESULTS_URL.format(year=year, round=round_number).replace("/results.json", f"/{kind}.json")
+    resp = requests.get(url, headers=HEADERS, timeout=20)
     resp.raise_for_status()
     races = resp.json().get("MRData", {}).get("RaceTable", {}).get("Races", [])
-    if not races or not races[0].get("Results"):
+    table = "Results" if kind == "results" else "QualifyingResults"
+    if not races or not races[0].get(table):
         return None
     if race_date:
         gap = abs((date.fromisoformat(races[0]["date"]) - date.fromisoformat(race_date[:10])).days)
@@ -89,11 +108,11 @@ def clear_year_cache(year: int) -> int:
 
 def refresh_season(year: int, now: datetime | None = None) -> dict:
     from api.management.commands import populate_constructor_standings, populate_schedule, populate_standings
-    from api.models import RaceResultData, SeasonSchedule
-    from api.services.store import store_race_results
+    from api.models import QualifyingResultData, RaceResultData, SeasonSchedule
+    from api.services.store import store_qualifying_results, store_race_results
 
     now = now or timezone.now()
-    report: dict = {"year": year, "results_filled": []}
+    report: dict = {"year": year, "results_filled": [], "qualifying_filled": []}
     for name, fn in (("schedule", populate_schedule.run), ("driver_standings", populate_standings.run),
                      ("constructor_standings", populate_constructor_standings.run)):
         try:
@@ -112,16 +131,21 @@ def refresh_season(year: int, now: datetime | None = None) -> dict:
             continue
         rec = RaceResultData.objects.filter(year=year, round_number=rnd, session="R").first()
         rows = (rec.payload or {}).get("data") if rec else None
-        if not results_incomplete(rows):
-            continue
+        qrec = QualifyingResultData.objects.filter(year=year, round_number=rnd).first()
+        qrows = (qrec.payload or {}).get("data") if qrec else None
         try:
-            jr = fetch_jolpica_race(year, int(rnd), race.get("date"))
+            if results_incomplete(rows):
+                jr = fetch_jolpica_race(year, int(rnd), race.get("date"))
+                if jr:
+                    store_race_results(year, int(rnd), "R", jolpica_rows(jr))
+                    report["results_filled"].append(int(rnd))
+            if not qrows:
+                jq = fetch_jolpica_race(year, int(rnd), race.get("date"), kind="qualifying")
+                if jq:
+                    store_qualifying_results(year, int(rnd), jolpica_qualifying_rows(jq))
+                    report["qualifying_filled"].append(int(rnd))
         except Exception as exc:  # noqa: BLE001
             logger.warning("event=refresh_results_failed year=%s round=%s error=%s", year, rnd, exc)
-            continue
-        if jr:
-            store_race_results(year, int(rnd), "R", jolpica_rows(jr))
-            report["results_filled"].append(int(rnd))
 
     report["cache_keys_cleared"] = clear_year_cache(year)
     logger.info("event=refresh_current_season %s", report)
