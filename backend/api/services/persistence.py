@@ -85,8 +85,6 @@ def get_persisted_lap_analysis(
     driver: Optional[str],
     limit: Optional[int],
 ):
-    if _normalize_session(session) != "R":
-        return None
 
     normalized_driver = str(driver).upper() if driver else None
     if limit is not None:
@@ -133,7 +131,7 @@ def get_persisted_lap_analysis(
         "meta": {
             "year": int(year),
             "round": int(round_number),
-            "session": "R",
+            "session": _normalize_session(session),
             "row_count": len(rows),
             "limit_max": _MAX_LIMIT,
             "readiness": readiness,
@@ -153,8 +151,6 @@ def get_persisted_stint_analysis(
     driver: Optional[str],
     limit: Optional[int],
 ):
-    if _normalize_session(session) != "R":
-        return None
 
     normalized_driver = str(driver).upper() if driver else None
     if limit is not None:
@@ -179,7 +175,7 @@ def get_persisted_stint_analysis(
         "meta": {
             "year": int(year),
             "round": int(round_number),
-            "session": "R",
+            "session": _normalize_session(session),
             "row_count": len(rows),
             "limit_max": _MAX_LIMIT,
             "readiness": readiness,
@@ -199,8 +195,6 @@ def get_persisted_pace_analysis(
     driver: Optional[str],
     limit: Optional[int],
 ):
-    if _normalize_session(session) != "R":
-        return None
 
     normalized_driver = str(driver).upper() if driver else None
     if limit is not None:
@@ -229,7 +223,7 @@ def get_persisted_pace_analysis(
         "meta": {
             "year": int(year),
             "round": int(round_number),
-            "session": "R",
+            "session": _normalize_session(session),
             "row_count": len(rows),
             "limit_max": _MAX_LIMIT,
             "readiness": readiness,
@@ -249,8 +243,6 @@ def get_persisted_tyre_strategy_analysis(
     driver: Optional[str],
     limit: Optional[int],
 ):
-    if _normalize_session(session) != "R":
-        return None
 
     normalized_driver = str(driver).upper() if driver else None
     if limit is not None:
@@ -275,7 +267,7 @@ def get_persisted_tyre_strategy_analysis(
         "meta": {
             "year": int(year),
             "round": int(round_number),
-            "session": "R",
+            "session": _normalize_session(session),
             "row_count": len(rows),
             "limit_max": _MAX_LIMIT,
             "readiness": readiness,
@@ -295,8 +287,6 @@ def get_persisted_sector_analysis(
     driver: Optional[str],
     limit: Optional[int],
 ):
-    if _normalize_session(session) != "R":
-        return None
 
     normalized_driver = str(driver).upper() if driver else None
     if limit is not None:
@@ -325,7 +315,7 @@ def get_persisted_sector_analysis(
         "meta": {
             "year": int(year),
             "round": int(round_number),
-            "session": "R",
+            "session": _normalize_session(session),
             "row_count": len(rows),
             "limit_max": _MAX_LIMIT,
             "readiness": readiness,
