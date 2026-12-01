@@ -123,8 +123,16 @@ SPECTACULAR_SETTINGS = {
     'REDOC_DIST': 'https://cdn.jsdelivr.net/npm/redoc@2.5.0',
     'TITLE': 'F1 Stats Dashboard API',
     'DESCRIPTION': (
-        '> **Notice:** This project and its API documentation are being updated. F1 has changed how its data is authorized, so some races, telemetry and 3D-replay data may be missing or out of date, and some endpoints may change, until we finish adapting. Thank you for your patience.\n\n'
-        'F1 analytics API. Test the various endpoints below.'
+        'Formula 1 data from 1950 to the latest race, behind one REST interface. Send your key in the '
+        '`X-API-Key` header.\n\n'
+        '- **Races, drivers, constructors**: schedules, results, qualifying, sprint, practice, standings, careers (1950 on).\n'
+        '- **Analysis**: laps, stints, pace, tyre strategy, sectors, telemetry and overlays, track map, mini-sectors, lap delta (2018 on).\n'
+        '- **Unified**: the full session in one call, plus weather, pit stops, incidents, positions, DRS and track status.\n'
+        '- **Chaos**: chaos score per race, driver and lap, circuit history, driver profiles and the model.\n'
+        '- **Assistant**: ask the stewards assistant a regulations question and stream the cited answer.\n\n'
+        'Session data comes from FastF1, with TracingInsights archives filling sessions FastF1 cannot load '
+        '(the `X-Data-Source` header says which). The current season refreshes every hour. '
+        'Guides and examples: https://f1-control-room-docs-one.vercel.app'
     ),
     'VERSION': '1.0.0',
     'SERVE_INCLUDE_SCHEMA': False,
