@@ -42,9 +42,11 @@ app.conf.worker_prefetch_multiplier = 1
 
 # Beat schedule — periodic tasks.
 app.conf.beat_schedule = {
-    "check-completed-sessions": {
-        "task": "api.tasks.check_for_completed_sessions",
-        "schedule": 900,  # every 15 minutes
+    # Replaces "check-completed-sessions", which named an unregistered task and enqueued a deleted one
+    # (prefetch_race_weekend), so nothing was refreshed after a race.
+    "refresh-current-season": {
+        "task": "api.tasks.refresh_current_season",
+        "schedule": 3600,  # hourly: schedule, standings, results of finished races (see the task docstring)
     },
     "weekly-usage-summary": {
         "task": "api.tasks.send_usage_summary_all",

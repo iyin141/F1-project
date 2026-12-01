@@ -1,0 +1,133 @@
+"""Hourly refresh of the current season.
+
+Results and standings are read DB-first and were never refreshed once stored, so new races and corrected standings
+did not appear. This task re-pulls the schedule and both standings tables, fills finished races whose stored
+results are missing or incomplete (FastF1 without the F1 live-timing login has no points, grid or status) from
+Jolpica, and drops that season's Redis entries so the next request reads the new rows.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import date, datetime, timedelta
+
+import requests
+from celery import shared_task
+from django.core.cache import caches
+from django.utils import timezone
+
+logger = logging.getLogger(__name__)
+
+RACE_DONE_AFTER = timedelta(hours=3)  # race start + 3 h: classified results are published by then
+JOLPICA_RESULTS_URL = "https://api.jolpi.ca/ergast/f1/{year}/{round}/results.json?limit=40"
+HEADERS = {"User-Agent": "f1-project/1.0 (Django backend)", "Accept": "application/json"}
+BAD_STATUS = {"", "nan", "none", "unknown"}
+
+
+def results_incomplete(rows) -> bool:
+    if not rows:
+        return True
+    if all((r.get("points") or 0) == 0 for r in rows):
+        return True
+    return any(str(r.get("status") or "").strip().lower() in BAD_STATUS for r in rows)
+
+
+def _to_int(v):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def jolpica_rows(race: dict) -> list[dict]:
+    """Map one Jolpica/Ergast race to the stored race-result row format."""
+    rows = []
+    for r in race.get("Results", []):
+        d = r.get("Driver", {})
+        fl = r.get("FastestLap") or {}
+        pos = _to_int(r.get("position"))
+        rows.append({
+            "position": pos,
+            "driver_number": _to_int(r.get("number")),
+            "driver_name": f"{d.get('givenName', '')} {d.get('familyName', '')}".strip(),
+            "team": (r.get("Constructor") or {}).get("name", "Unknown"),
+            "points": _to_int(r.get("points")) or 0,
+            "status": r.get("status") or "Unknown",
+            "grid_position": _to_int(r.get("grid")),
+            "laps": _to_int(r.get("laps")) or 0,
+            "gap": "LEADER" if pos == 1 else ((r.get("Time") or {}).get("time") or r.get("status")),
+            "fastest_lap": (fl.get("Time") or {}).get("time"),
+            "fastest_lap_of_race": str(fl.get("rank")) == "1",
+        })
+    return rows
+
+
+def fetch_jolpica_race(year: int, round_number: int, race_date: str | None):
+    """Jolpica race for (year, round), or None. The date must match within a day, so a schedule that numbers
+    rounds differently can never attach another race's results."""
+    resp = requests.get(JOLPICA_RESULTS_URL.format(year=year, round=round_number), headers=HEADERS, timeout=20)
+    resp.raise_for_status()
+    races = resp.json().get("MRData", {}).get("RaceTable", {}).get("Races", [])
+    if not races or not races[0].get("Results"):
+        return None
+    if race_date:
+        gap = abs((date.fromisoformat(races[0]["date"]) - date.fromisoformat(race_date[:10])).days)
+        if gap > 1:
+            logger.warning("event=refresh_round_mismatch year=%s round=%s ours=%s jolpica=%s",
+                           year, round_number, race_date, races[0]["date"])
+            return None
+    return races[0]
+
+
+def clear_year_cache(year: int) -> int:
+    cache = caches["default"]
+    try:
+        return cache.delete_pattern(f"*:{int(year)}:*") or 0
+    except Exception as exc:  # noqa: BLE001  (non-redis backends in tests)
+        logger.warning("event=refresh_cache_clear_failed error=%s", exc)
+        return 0
+
+
+def refresh_season(year: int, now: datetime | None = None) -> dict:
+    from api.management.commands import populate_constructor_standings, populate_schedule, populate_standings
+    from api.models import RaceResultData, SeasonSchedule
+    from api.services.store import store_race_results
+
+    now = now or timezone.now()
+    report: dict = {"year": year, "results_filled": []}
+    for name, fn in (("schedule", populate_schedule.run), ("driver_standings", populate_standings.run),
+                     ("constructor_standings", populate_constructor_standings.run)):
+        try:
+            report[name] = fn(year, force=True)
+        except Exception as exc:  # noqa: BLE001  one source down must not stop the others
+            report[name] = f"failed: {exc}"
+            logger.warning("event=refresh_failed part=%s year=%s error=%s", name, year, exc)
+
+    sched = SeasonSchedule.objects.filter(year=year).first()
+    for race in (sched.payload.get("races", []) if sched else []):
+        start = race.get("session5_date_utc")
+        rnd = race.get("round")
+        if not start or not rnd:
+            continue
+        if datetime.fromisoformat(start.replace("Z", "+00:00")) + RACE_DONE_AFTER > now:
+            continue
+        rec = RaceResultData.objects.filter(year=year, round_number=rnd, session="R").first()
+        rows = (rec.payload or {}).get("data") if rec else None
+        if not results_incomplete(rows):
+            continue
+        try:
+            jr = fetch_jolpica_race(year, int(rnd), race.get("date"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("event=refresh_results_failed year=%s round=%s error=%s", year, rnd, exc)
+            continue
+        if jr:
+            store_race_results(year, int(rnd), "R", jolpica_rows(jr))
+            report["results_filled"].append(int(rnd))
+
+    report["cache_keys_cleared"] = clear_year_cache(year)
+    logger.info("event=refresh_current_season %s", report)
+    return report
+
+
+@shared_task(name="api.tasks.refresh_current_season", max_retries=0, queue="tier1_instant")
+def refresh_current_season(year: int | None = None) -> dict:
+    return refresh_season(int(year or timezone.now().year))
