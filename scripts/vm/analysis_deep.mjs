@@ -6,15 +6,19 @@ import { mkdirSync } from "node:fs";
 
 const APP = process.env.APP || "https://app.f1controlroomdocs.com";
 const RACES = (process.env.RACES || "2026/22,2025/5,2024/8,2019/5").split(",");
-const EMPTY = /(no telemetry|select two drivers|select drivers to compare|no lap data|unavailable|not yet available|no data|not been collected|no laps|failed to load|something went wrong|error loading)[^\n]{0,60}/gi;
+const EMPTY = /(fetching telemetry|no telemetry|select two drivers|select drivers to compare|no lap data|unavailable|not yet available|no data|not been collected|no laps|failed to load|something went wrong|error loading)[^\n]{0,60}/gi;
 mkdirSync("/tmp/ad", { recursive: true });
 const out = [];
 const log = (r) => { out.push(r); console.log(JSON.stringify(r)); };
 
+// networkidle resolves at once after the first load, so tab switches are tracked by in-flight /api/ calls instead.
+const inflight = new WeakMap();
 async function settle(p) {
-  await p.waitForLoadState("networkidle", { timeout: 60000 }).catch(() => {});
-  // wait while skeletons / spinners are on screen (up to 60 s)
-  await p.waitForFunction(() => !document.querySelector('[class*="skeleton"], [class*="animate-pulse"], [class*="animate-spin"]'), null, { timeout: 60000 }).catch(() => {});
+  await p.waitForTimeout(500);
+  const deadline = Date.now() + 120000;
+  while (Date.now() < deadline && (inflight.get(p)?.size ?? 0) > 0) await p.waitForTimeout(500);
+  // then wait while skeletons / spinners / "Fetching…" text are on screen
+  await p.waitForFunction(() => !document.querySelector('[class*="skeleton"], [class*="animate-pulse"], [class*="animate-spin"]') && !/fetching/i.test(document.body.innerText), null, { timeout: 60000 }).catch(() => {});
   await p.waitForTimeout(800);
 }
 
@@ -43,6 +47,11 @@ for (const race of RACES) {
   const api = [];
   const errs = [];
   p.on("pageerror", (e) => errs.push(String(e).slice(0, 160)));
+  const live = new Set();
+  inflight.set(p, live);
+  p.on("request", (r) => { if (r.url().includes("/api/")) live.add(r); });
+  p.on("requestfinished", (r) => live.delete(r));
+  p.on("requestfailed", (r) => live.delete(r));
   p.on("response", async (r) => {
     const u = r.url();
     if (!u.includes("/api/")) return;
