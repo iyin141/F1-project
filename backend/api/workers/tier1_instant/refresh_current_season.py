@@ -41,10 +41,19 @@ def _to_int(v):
 def jolpica_rows(race: dict) -> list[dict]:
     """Map one Jolpica/Ergast race to the stored race-result row format."""
     rows = []
-    for r in race.get("Results", []):
+    results = race.get("Results", [])
+    leader_laps = _to_int(results[0].get("laps")) if results else None
+    for r in results:
         d = r.get("Driver", {})
         fl = r.get("FastestLap") or {}
         pos = _to_int(r.get("position"))
+        laps = _to_int(r.get("laps")) or 0
+        down = (leader_laps or 0) - laps
+        status = r.get("status") or ""
+        lapped = status == "Lapped" or status.startswith("+")
+        # Jolpica gives lapped cars a time that is not a gap to the leader; show laps down instead.
+        gap = ("LEADER" if pos == 1 else f"+{down} Lap{'s' if down > 1 else ''}" if lapped and down > 0
+               else ((r.get("Time") or {}).get("time") or status))
         rows.append({
             "position": pos,
             "driver_number": _to_int(r.get("number")),
@@ -53,8 +62,8 @@ def jolpica_rows(race: dict) -> list[dict]:
             "points": _to_int(r.get("points")) or 0,
             "status": r.get("status") or "Unknown",
             "grid_position": _to_int(r.get("grid")),
-            "laps": _to_int(r.get("laps")) or 0,
-            "gap": "LEADER" if pos == 1 else ((r.get("Time") or {}).get("time") or r.get("status")),
+            "laps": laps,
+            "gap": gap,
             "fastest_lap": (fl.get("Time") or {}).get("time"),
             "fastest_lap_of_race": str(fl.get("rank")) == "1",
         })

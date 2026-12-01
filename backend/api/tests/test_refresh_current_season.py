@@ -19,6 +19,8 @@ def test_jolpica_rows_map_to_stored_format():
                  "points": 25, "status": "Finished", "grid_position": 2, "laps": 57, "gap": "LEADER",
                  "fastest_lap": "1:25.407", "fastest_lap_of_race": True}
     assert b["gap"] == "+2.345" and b["fastest_lap_of_race"] is False and b["points"] == 18
+    lapped = {**JOLPICA_RACE["Results"][1], "position": "9", "laps": "56", "status": "Lapped", "Time": {"time": "+22.479"}}
+    assert jolpica_rows({"Results": [JOLPICA_RACE["Results"][0], lapped]})[1]["gap"] == "+1 Lap"
 
 
 def test_jolpica_qualifying_rows():
