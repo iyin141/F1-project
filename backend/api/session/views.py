@@ -280,11 +280,17 @@ Use `limit_points` to cap the total payload size. Use `stride` to downsample poi
             sector_end_param = request.query_params.get('sector_end')
             options = parse_options(request.query_params)
             lap = None
-            if lap_param is not None and lap_param != '':
+            if lap_param is not None and lap_param != '' and lap_param.lower() == 'fastest':
+                # Stored sessions hold every lap, so "fastest" must pick one; without stored data it falls back to all laps.
+                if not driver:
+                    return Response({'error': "lap=fastest needs a driver"}, status=400)
+                from api.trackmap.service import fastest_lap_number
+                lap = fastest_lap_number(year, round_number, str(session_name).upper(), str(driver).upper())
+            elif lap_param is not None and lap_param != '':
                 try:
                     lap = int(lap_param)
                 except (TypeError, ValueError):
-                    return Response({'error': 'lap must be an integer'}, status=400)
+                    return Response({'error': "lap must be an integer or 'fastest'"}, status=400)
             try:
                 stride = int(stride_param)
             except (TypeError, ValueError):

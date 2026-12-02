@@ -204,6 +204,31 @@ def _official_times(year, round_number, session, driver) -> dict[int, float]:
     return out
 
 
+def _pick_fastest(laps: dict, official: dict) -> int:
+    full = max(res[0][-1] for res in laps.values())
+    # ponytail: complete laps only (>= 90 % of the longest), so in/out laps cannot win.
+    cands = {n: r for n, r in laps.items() if r[0][-1] >= 0.9 * full}
+    pool = {n: official[n] for n in cands if n in official}
+    # no lap table: rank by measured time when stored, else integrated time
+    return min(pool, key=pool.get) if pool else min(cands, key=lambda n: (cands[n][2] if cands[n][2] is not None else cands[n][1])[-1])
+
+
+def fastest_lap_number(year, round_number, session, driver) -> int | None:
+    """The driver's fastest complete stored lap (same rule as mini-sectors and delta); None when nothing is stored."""
+    from api.services.persistence import get_persisted_driver_telemetry
+
+    payload = get_persisted_driver_telemetry(year, round_number, session, driver) or {}
+    laps = {}
+    for key, lp in payload.items():
+        try:
+            res = _lap_arrays(lp)
+            if res is not None:
+                laps[int(key)] = res
+        except (ValueError, TypeError):
+            continue
+    return _pick_fastest(laps, _official_times(year, round_number, session, driver)) if laps else None
+
+
 def load_trace(year, round_number, session, driver, lap, length_m: float) -> Trace:
     from api.services.persistence import get_persisted_driver_telemetry
 
@@ -223,12 +248,7 @@ def load_trace(year, round_number, session, driver, lap, length_m: float) -> Tra
     official = _official_times(year, round_number, session, driver)
 
     if lap == "fastest":
-        full = max(res[0][-1] for res in laps.values())
-        # ponytail: complete laps only (>= 90 % of the longest), so in/out laps cannot win.
-        cands = {n: r for n, r in laps.items() if r[0][-1] >= 0.9 * full}
-        pool = {n: official[n] for n in cands if n in official}
-        # no lap table: rank by measured time when stored, else integrated time
-        lap_no = min(pool, key=pool.get) if pool else min(cands, key=lambda n: (cands[n][2] if cands[n][2] is not None else cands[n][1])[-1])
+        lap_no = _pick_fastest(laps, official)
     else:
         lap_no = lap
         if lap_no not in laps:
