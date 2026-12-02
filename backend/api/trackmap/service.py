@@ -208,6 +208,11 @@ def _pick_fastest(laps: dict, official: dict) -> int:
     full = max(res[0][-1] for res in laps.values())
     # ponytail: complete laps only (>= 90 % of the longest), so in/out laps cannot win.
     cands = {n: r for n, r in laps.items() if r[0][-1] >= 0.9 * full}
+    # A lap that spans a red-flag stoppage is complete in distance but takes far longer than the rest, and its official
+    # time can still be short (the restart lap). Drop laps whose own time is over 1.5x the median of the candidates.
+    own = {n: float((r[2] if r[2] is not None else r[1])[-1]) for n, r in cands.items()}
+    med = float(np.median(list(own.values())))
+    cands = {n: r for n, r in cands.items() if own[n] <= 1.5 * med} or cands
     pool = {n: official[n] for n in cands if n in official}
     # no lap table: rank by measured time when stored, else integrated time
     return min(pool, key=pool.get) if pool else min(cands, key=lambda n: (cands[n][2] if cands[n][2] is not None else cands[n][1])[-1])

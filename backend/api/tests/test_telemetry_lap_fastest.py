@@ -17,6 +17,12 @@ def test_pick_fastest_skips_partial_laps_and_prefers_official_times():
     assert _pick_fastest(laps, {2: 73.1, 3: 73.5}) == 2  # the timed lap table wins over integrated time
 
 
+def test_pick_fastest_ignores_a_lap_that_spans_a_red_flag():
+    # Lap 1 covers the whole distance but includes a 30-minute stoppage; its official time is short (restart lap).
+    laps = {1: lap(3337, 2484.0), 2: lap(3337, 76.0), 3: lap(3337, 75.0)}
+    assert _pick_fastest(laps, {1: 60.0, 2: 76.0, 3: 75.0}) == 3
+
+
 @pytest.mark.django_db
 def test_telemetry_lap_fastest_resolves_to_one_lap(settings):
     c = APIClient()
