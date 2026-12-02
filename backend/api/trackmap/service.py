@@ -205,12 +205,10 @@ def _official_times(year, round_number, session, driver) -> dict[int, float]:
 
 
 def _pick_fastest(laps: dict, official: dict) -> int:
-    # ponytail: complete laps only (>= 90 % of a full lap), so in/out laps cannot win. The full-lap reference is the
-    # longest lap that is not overlong (<= 1.2x the median): a lap that runs on through a red-flag stoppage or the pit
-    # lane must not set it, or every normal lap would look partial.
-    dists = [res[0][-1] for res in laps.values()]
-    med_d = float(np.median(dists))
-    full = max(d for d in dists if d <= 1.2 * med_d)
+    # ponytail: complete laps only (within 10 % of a full lap), so in/out laps cannot win. The full-lap reference is the
+    # 75th-percentile lap distance, not the longest lap: a lap run on through a red-flag stoppage (Monaco 2024 HAM lap 1,
+    # 3807 m against 3290 m) must not set it, or every normal lap would look partial.
+    full = float(np.percentile([res[0][-1] for res in laps.values()], 75))
     cands = {n: r for n, r in laps.items() if 0.9 * full <= r[0][-1] <= 1.1 * full} or laps
     # A lap that spans a red-flag stoppage is complete in distance but takes far longer than the rest, and its official
     # time can still be short (the restart lap). Drop laps whose own time is over 1.5x the median of the candidates.

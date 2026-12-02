@@ -25,8 +25,9 @@ def test_pick_fastest_ignores_a_lap_that_spans_a_red_flag():
 
 def test_pick_fastest_ignores_an_overlong_lap_that_would_set_the_distance_reference():
     # Monaco 2024 HAM: lap 1 runs on through the stoppage (far longer distance), which used to exclude every normal lap.
-    laps = {1: lap(9000, 2484.0), 2: lap(3337, 76.0), 3: lap(3330, 75.5), 4: lap(3337, 77.0)}
-    assert _pick_fastest(laps, {}) == 3
+    laps = {1: lap(3807, 2484.0), 2: lap(3398, 187.8), 3: lap(3285, 87.1), 4: lap(3290, 83.4), 5: lap(3290, 83.6)}
+    assert _pick_fastest(laps, {}) == 4
+    assert _pick_fastest(laps, {3: 87.058, 4: 83.376, 5: 83.64}) == 4
 
 
 @pytest.mark.django_db
