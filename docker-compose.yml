@@ -105,6 +105,7 @@ services:
       <<: *w-env-t1
       CELERY_WORKER_NAME: worker_tier3
       CHAOS_FEATURES_DIR: /features
+      CHAOS_ENABLE_KUMO: "true"   # the chaos pipeline also queues run_kumo + calibrate_and_store for each race
     volumes:
       - f1_cache:/app/f1_cache
       - app_logs:/app/logs
@@ -153,6 +154,10 @@ services:
       <<: *w-env-t1
       CELERY_WORKER_NAME: worker_ml
       CHAOS_FEATURES_DIR: /features
+      CHAOS_KUMO_BAGS: "3"          # 5 bags x 4 estimators took over 30 min a race on this 4-CPU VM; 3 x 2 takes about 18 min
+      CHAOS_KUMO_ESTIMATORS: "2"
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
     command: celery -A f1_project worker -Q ml -c 1 -n worker_ml@%h --loglevel=info
     volumes:
       - f1_cache:/app/f1_cache

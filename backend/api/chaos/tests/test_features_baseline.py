@@ -217,7 +217,7 @@ def test_build_features_writes_parquet_registers_and_is_idempotent(tmp_path, mon
     fs = FeatureSet.objects.get(scope="race")
     df = pd.read_parquet(fs.path)
     assert fs.row_count == len(df) and fs.columns == list(df.columns) and fs.version == r1["version"]
-    assert fs.meta["target"] and fs.meta["feature"] and fs.meta["mapping_version"] == "2"
+    assert fs.meta["target"] and fs.meta["feature"] and fs.meta["mapping_version"] == "3"
     # the DB path reproduces the pure tables (circuit type, history) from stored rows
     pure = F.build_tables(races)["race"]
     assert df["glob_sc_vsc_red"].tolist() == pytest.approx(pure["glob_sc_vsc_red"].tolist())

@@ -50,7 +50,8 @@ def classify_status(status, smap) -> tuple[str | None, bool]:
 def dnf_labels(year, rnd, results, ids, total_laps, smap) -> list[dict]:
     out = []
     for r in results:
-        group, unmapped = classify_status(r.get("status"), smap)
+        status = r.get("retirement_cause") or r.get("status")  # chaos_backfill adds the cause FastF1 lacks
+        group, unmapped = classify_status(status, smap)
         if group is None:
             continue
         laps = r.get("laps") or 0
@@ -59,7 +60,7 @@ def dnf_labels(year, rnd, results, ids, total_laps, smap) -> list[dict]:
             year=year, round_number=rnd, driver=ids.get(num, f"#{num}"), team=r.get("team") or "",
             type=f"dnf_{group}", source="results", mapping_version=str(smap["version"]),
             lap=min(laps + 1, total_laps) if total_laps else laps + 1,  # lap on which the car stopped
-            detail={"status": r.get("status"), "laps_completed": laps, "unmapped": unmapped}))
+            detail={"status": status, "laps_completed": laps, "unmapped": unmapped}))
     return out
 
 

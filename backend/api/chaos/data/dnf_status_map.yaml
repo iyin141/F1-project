@@ -3,7 +3,7 @@
 # (FastF1's results `Status` uses the same vocabulary). Verified list could not be pulled from stored data
 # in this phase (no populated DB in the worktree): re-run `python manage.py shell -c "..."` over RaceResultData
 # on the VM and diff against this file; unmapped strings land in group `other` with detail.unmapped=true.
-version: "2"  # 2: added `chassis` (counted as mechanical); generic Mechanical/Technical now map to it
+version: "3"  # 2: added `chassis` (counted as mechanical); generic Mechanical/Technical now map to it. 3: Wikipedia wording
 
 # Not retirements: never produce a DNF label.
 not_dnf:
@@ -12,14 +12,14 @@ not_dnf:
   regex: ['^\+\d+ laps?$']
 
 groups:
-  engine: [engine, "engine fire", "engine misfire", "power unit", "power loss", overheating, "oil leak", "oil pressure", "water leak", "water pressure", radiator, turbo, exhaust, "fuel pressure", "fuel pump", "fuel system", "out of fuel", "spark plugs", ignition, "cooling system", "fuel leak", "supercharger", "mgu-k", "mgu-h", "power unit failure"]
+  engine: [engine, "engine fire", "engine misfire", "power unit", "power loss", overheating, "oil leak", "oil pressure", "water leak", "water pressure", radiator, turbo, exhaust, "fuel pressure", "fuel pump", "fuel system", "out of fuel", "spark plugs", ignition, "cooling system", "fuel leak", "supercharger", "mgu-k", "mgu-h", "power unit failure", "coolant leak", enginec, "oil temperature", "water pump"]
   gearbox: [gearbox, transmission, clutch, differential, driveshaft, drivetrain, "rear wing gearbox", "gear linkage"]
   hydraulics: [hydraulics, pneumatics, "hydraulic leak", "hydraulic pressure"]
   electrical: [electrical, electronics, battery, ers, "energy recovery", alternator, "wiring"]
   brakes: [brakes, "brake duct", "brake failure"]
-  accident: [accident, "spun off", "ran off", debris, puncture, damage, "collision damage", "fatal accident"]
+  accident: [accident, "spun off", "ran off", debris, puncture, damage, "collision damage", "fatal accident", "accident damage", accidentg, "incident damage", "hydraulics/accident", "suspension/accident", "puncture damage", "qualifying accident"]
   collision: [collision]
-  chassis: [suspension, steering, throttle, wheel, "wheel nut", "front wing", "rear wing", fire, mechanical, technical]
+  chassis: [suspension, steering, throttle, wheel, "wheel nut", "front wing", "rear wing", fire, mechanical, technical, chassis, floor, handling, undertray, "broken seat", "safety switch", vibrations]
   # Anything else (tyre, "Retired", "Withdrew", unknown strings) falls into `other`.
 fallback: other
 

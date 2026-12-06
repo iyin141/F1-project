@@ -197,7 +197,7 @@ def test_build_labels_end_to_end_and_idempotent():
 
     by = {(t, d): (lap, src, mv) for t, lap, d, _, src, mv in first}
     assert by[("sc", "")] == (10, "track_status+race_control", "")
-    assert by[("dnf_engine", "PER")] == (9, "results", "2")
+    assert by[("dnf_engine", "PER")] == (9, "results", "3")
     assert by[("dnf_collision", "LEC")][0] == 3
     assert by[("dnf_other", "#77")][0] == 13  # unknown status kept as `other`, driver code unresolved
     assert ("slow_stop", "NOR") in by and ("slow_stop", "VER") not in by  # 40 s > season p90, 21 s is not
@@ -280,3 +280,11 @@ def test_link_circuit_keys_from_trackmap_pointer():
     assert link_circuit_keys(2024) == 1 and link_circuit_keys(2024) == 0  # idempotent
     m = CircuitProfile.objects.get(slug="monaco")
     assert (m.circuit_key, m.length_m, m.corners) == (22, 3300.0, 19)
+
+
+def test_dnf_cause_from_retirement_cause_beats_plain_retired_status():
+    smap = L.load_status_map()
+    res = [{"driver_number": 1, "status": "Retired", "retirement_cause": "Power unit", "laps": 10, "team": "A"},
+           {"driver_number": 2, "status": "Retired", "laps": 12, "team": "B"}]
+    out = {r["driver"]: r["type"] for r in L.dnf_labels(2025, 1, res, {1: "AAA", 2: "BBB"}, 50, smap)}
+    assert out == {"AAA": "dnf_engine", "BBB": "dnf_other"}

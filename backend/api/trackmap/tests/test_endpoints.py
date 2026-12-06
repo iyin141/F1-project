@@ -141,9 +141,17 @@ def test_mini_sectors_pending_when_geometry_missing(client, db):
     enq.assert_called_once()
 
 
-def test_mini_sectors_404_without_telemetry(client, built):
+def test_mini_sectors_404_for_a_driver_missing_from_a_loaded_session(client, built):
+    put_driver("NOR", NOR)
     r = client.get(f"{BASE}/mini-sectors/?drivers=VER")
     assert r.status_code == 404 and "VER" in r.json()["error"]
+
+
+def test_mini_sectors_queues_telemetry_when_session_never_loaded(client, built):
+    with patch("api.trackmap.views.TaskManager.enqueue_if_needed") as enq:
+        r = client.get(f"{BASE}/mini-sectors/?drivers=VER")
+    assert r.status_code == 202 and r.json()["task_key"] == f"telemetry_session_cache:{Y}:{R}:R"
+    enq.assert_called_once()
 
 
 # --- delta -----------------------------------------------------------------------

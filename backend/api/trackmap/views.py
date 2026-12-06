@@ -19,6 +19,8 @@ from .serializers import (
     TrackMapResponseSerializer,
 )
 from .tasks import populate_track_geometry
+from api.models import DriverTelemetry
+from api.workers.tier4_telemetry.populate_session_telemetry import populate_session_telemetry
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +53,18 @@ def _missing_geometry(year, round_number, scheme="distance"):
     TaskManager.enqueue_if_needed(task_key, populate_track_geometry, year, round_number, scheme=scheme)
     return Response(
         {"status": "pending", "task_key": task_key, "detail": "Track geometry is being built; retry shortly."},
+        status=202,
+    )
+
+
+def _no_trace(exc, year, round_number, session):
+    """404, unless this session's telemetry was never loaded at all: then queue the load and answer 202."""
+    if DriverTelemetry.objects.filter(year=year, round_number=round_number, session=session).exists():
+        return _not_found(exc)
+    task_key = f"telemetry_session_cache:{year}:{round_number}:{session}"
+    TaskManager.enqueue_if_needed(task_key, populate_session_telemetry, year=year, round_number=round_number, session_type=session)
+    return Response(
+        {"status": "pending", "task_key": task_key, "detail": "Telemetry for this session is being loaded; retry shortly."},
         status=202,
     )
 
@@ -104,7 +118,7 @@ class MiniSectorsAPIView(APIView):
         try:
             return Response(service.mini_sectors_response(geom, scheme, year, round_number, session, drivers, lap))
         except service.TraceUnavailable as exc:
-            return _not_found(exc)
+            return _no_trace(exc, year, round_number, session)
 
 
 class TelemetryDeltaAPIView(APIView):
@@ -136,4 +150,4 @@ class TelemetryDeltaAPIView(APIView):
         try:
             return Response(service.delta_response(geom, year, round_number, session, ref, cmp_, lap))
         except service.TraceUnavailable as exc:
-            return _not_found(exc)
+            return _no_trace(exc, year, round_number, session)

@@ -1034,8 +1034,6 @@ class PitStopExtractor(BaseDataExtractor):
                 laps = self.session.laps.copy()
             except Exception:
                 return self._build_response([])
-            laps = laps[laps["LapTime"].notna()]
-
             if self.driver:
                 laps = laps[laps["Driver"].astype(str).str.upper() == self.driver]
 
@@ -1051,6 +1049,10 @@ class PitStopExtractor(BaseDataExtractor):
                     pit_out_lap = lap.get("PitOutLap") if has_pit_lap_columns else None
                     pit_in_time = lap.get("PitInTime") if has_pit_time_columns else None
                     pit_out_time = lap.get("PitOutTime") if has_pit_time_columns else None
+                    # FastF1 puts PitOutTime on the lap AFTER the in-lap.
+                    next_lap = driver_laps[driver_laps["LapNumber"] == lap.get("LapNumber") + 1]
+                    if pd.isna(pit_out_time) and has_pit_time_columns and len(next_lap):
+                        pit_out_time = next_lap.iloc[0].get("PitOutTime")
 
                     # Preferred indicator for FastF1 laps: PitInTime.
                     # FastF1 data sometimes has incomplete PitOutTime (NaT), so we detect on PitInTime alone.
