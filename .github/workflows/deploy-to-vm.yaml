@@ -1,0 +1,165 @@
+# Deploys the F1 Control Room API stack to the Oracle VM.
+#
+# When it runs: a push to the `release` branch, or by hand (Actions > Deploy F1 API to vm > Run workflow,
+# tick dry_run to only list what would change). Pushing any other branch never deploys. To deploy what is live today:
+#   git push origin v2/integration:release
+#
+# Where: ~/F1-project-v2 on the VM (compose project f1-project-v2), the folder the switch-over of 2026-11-25 used
+# (docs/v2/VM_RESULTS_2026-11-25.md). It is not a git checkout, so the runner copies the code there with rsync:
+#   - it never deletes files, and never touches .env, docker-compose.override.yml or deploy/nginx/.htpasswd
+#   - every file it overwrites is kept first in ~/F1-deploy-backups/<time>/ (the five newest are kept)
+# Then it dumps the database (make backup), builds the API and RAG images (a failed build leaves the stack running),
+# runs `docker compose up -d` (web runs the Django migrations on start), recreates nginx (it keeps web's old address
+# otherwise and answers 502) and checks /api/docs/, / and `migrate --check` on the loopback port.
+# It never runs `down`, never prunes, never rebuilds the ml image and touches no other project on the VM.
+# The app itself is on Vercel and is not deployed from here.
+#
+# Settings > Secrets and variables > Actions:
+#   secrets   VM_HOST, VM_USER, SSH_PRIVATE_KEY   required, the same names as the other VM workflows
+#             VM_SSH_PORT                         optional, default 22
+#             DEPLOY_KNOWN_HOSTS                  optional: the VM's host key line(s); without it ssh-keyscan reads it
+#   variables F1_VM_DIR                           optional, default F1-project-v2 (relative to the home folder)
+#             F1_LOCAL_PORT                       optional, default 8088 (the stack's nginx on 127.0.0.1)
+name: Deploy F1 API to vm
+run-name: ${{ github.actor }} is deploying the F1 API to vm
+on:
+  push:
+    branches:
+      - release
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only list what would change on the VM
+        type: boolean
+        default: true
+
+concurrency:
+  group: deploy-f1-to-vm
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      VM_HOST: ${{ secrets.VM_HOST }}
+      VM_USER: ${{ secrets.VM_USER }}
+      VM_SSH_PORT: ${{ secrets.VM_SSH_PORT }}
+      APP_DIR: ${{ vars.F1_VM_DIR || 'F1-project-v2' }}
+      LOCAL_PORT: ${{ vars.F1_LOCAL_PORT || '8088' }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$VM_HOST" ] || [ -z "$VM_USER" ] || [ -z "$SSH_PRIVATE_KEY" ]; then
+            echo "VM_HOST, VM_USER and SSH_PRIVATE_KEY must be set as repository secrets"; exit 1
+          fi
+          PORT="${VM_SSH_PORT:-22}"
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          if [ -n "$DEPLOY_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -p "$PORT" -H "$VM_HOST" >> ~/.ssh/known_hosts
+          fi
+          printf 'Host vm\n  HostName %s\n  User %s\n  Port %s\n  IdentityFile ~/.ssh/id_ed25519\n  ServerAliveInterval 30\n' \
+            "$VM_HOST" "$VM_USER" "$PORT" > ~/.ssh/config
+
+      - name: Check the VM (read-only)
+        run: |
+          ssh vm "APP_DIR='$APP_DIR' LOCAL_PORT='$LOCAL_PORT' bash -s" <<'EOF'
+          set -e
+          cd ~/"$APP_DIR" 2>/dev/null || { echo "~/$APP_DIR does not exist"; exit 1; }
+          command -v rsync >/dev/null || { echo "rsync is not installed on the VM (sudo apt-get install -y rsync)"; exit 1; }
+          [ -f .env ] || { echo "~/$APP_DIR/.env is missing"; exit 1; }
+          # without the VM override the stack's nginx would ask for port 80, which the host nginx holds
+          grep -q "127.0.0.1:$LOCAL_PORT:80" docker-compose.override.yml 2>/dev/null \
+            || { echo "~/$APP_DIR/docker-compose.override.yml is missing or does not publish nginx on 127.0.0.1:$LOCAL_PORT"; exit 1; }
+          docker compose ps --format '{{.Service}} {{.Status}}'
+          df -h ~ | tail -1
+          free -h | sed -n 2p
+          EOF
+
+      - name: List what would change on the VM
+        run: |
+          rsync -azn --itemize-changes --exclude-from=- ./ "vm:$APP_DIR/" <<'EOF' | grep -v '^\.d' || true
+          .git/
+          .github/
+          .env
+          docker-compose.override.yml
+          deploy/nginx/.htpasswd
+          node_modules/
+          __pycache__/
+          backend/f1_cache/
+          backend/staticfiles/
+          backend/logs/
+          EOF
+
+      - name: Stop here on a dry run
+        if: env.DRY_RUN == 'true'
+        run: echo "Dry run, nothing was changed on the VM."
+
+      - name: Back up the database
+        if: env.DRY_RUN != 'true'
+        run: |
+          ssh vm "cd ~/'$APP_DIR' && docker compose exec -T pgbackup sh /scripts/backup.sh once && docker compose exec -T pgbackup sh -c 'ls -t /backups | head -3'"
+
+      - name: Copy the code to the VM
+        if: env.DRY_RUN != 'true'
+        run: |
+          TS=$(date -u +%Y%m%d-%H%M%S)
+          rsync -az --backup --backup-dir="/home/$VM_USER/F1-deploy-backups/$TS" --exclude-from=- ./ "vm:$APP_DIR/" <<'EOF'
+          .git/
+          .github/
+          .env
+          docker-compose.override.yml
+          deploy/nginx/.htpasswd
+          node_modules/
+          __pycache__/
+          backend/f1_cache/
+          backend/staticfiles/
+          backend/logs/
+          EOF
+          ssh vm "printf '%s %s\n' '${{ github.sha }}' '$TS' > ~/'$APP_DIR'/DEPLOYED_COMMIT; ls -1dt ~/F1-deploy-backups/*/ 2>/dev/null | tail -n +6 | xargs -r rm -rf --; echo 'Overwritten files kept in ~/F1-deploy-backups/$TS'"
+
+      - name: Build, restart and check
+        if: env.DRY_RUN != 'true'
+        run: |
+          ssh vm "APP_DIR='$APP_DIR' LOCAL_PORT='$LOCAL_PORT' bash -s" <<'EOF'
+          set -e
+          cd ~/"$APP_DIR"
+          docker compose config -q
+          # build first; if it fails, exit and leave the running stack as it is
+          if ! docker compose build web worker-rag; then
+            echo "Build failed; the old stack is still running (the copied code is in place, the overwritten files are in ~/F1-deploy-backups)"
+            exit 1
+          fi
+          docker compose up -d
+          docker compose up -d --force-recreate --no-deps nginx
+          check() {
+            name="$1"; shift
+            for i in $(seq 1 40); do
+              if "$@" </dev/null > /dev/null 2>&1; then echo "OK: $name"; return 0; fi
+              sleep 5
+            done
+            echo "FAILED: $name"
+            docker compose ps
+            docker compose logs --tail 80 web nginx
+            exit 1
+          }
+          check "/api/docs/" curl -fsS "http://127.0.0.1:$LOCAL_PORT/api/docs/"
+          check "/" curl -fsS "http://127.0.0.1:$LOCAL_PORT/"
+          docker compose exec -T web python manage.py migrate --check && echo "OK: migrations applied"
+          sleep 30
+          if docker compose ps --format '{{.Service}} {{.Status}}' | grep -E 'unhealthy|Restarting|Exited'; then
+            echo "FAILED: the services above are not healthy"; docker compose ps; exit 1
+          fi
+          docker compose ps --format '{{.Service}} {{.Status}}'
+          echo "Deploy succeeded: $(cat DEPLOYED_COMMIT)"
+          EOF

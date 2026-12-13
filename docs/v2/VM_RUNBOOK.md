@@ -207,3 +207,15 @@ Neon is untouched, so rollback is "start the old stack again":
 
 Pass: `curl http://127.0.0.1:8000/` is 200 on the old stack and the snapshot compare against `~/snapshot_old.json` is 10/10.
 Keep the Neon project for a few days after switching, then delete it.
+
+## Deploying from GitHub Actions (after the switch-over)
+
+`.github/workflows/deploy-to-vm.yaml` redeploys the API stack in `~/F1-project-v2` when the `release` branch is pushed, or by hand from the Actions tab (tick `dry_run` to only list what would change). Pushing any other branch never deploys.
+
+```bash
+git push origin v2/integration:release
+```
+
+The folder is not a git checkout, so the runner copies the code with rsync: no deletes, `.env`, `docker-compose.override.yml` and `deploy/nginx/.htpasswd` untouched, and every overwritten file kept in `~/F1-deploy-backups/<time>/`. It stops first if the override does not publish nginx on `127.0.0.1:8088`. Then: `make backup`'s dump, `docker compose build web worker-rag` (a failed build leaves the stack running), `docker compose up -d` (web migrates on start), nginx recreated (finding 6), and checks of `/api/docs/`, `/` and `migrate --check`. It never runs `down` or prunes and does not rebuild the ml image.
+
+Repository secrets: `VM_HOST`, `VM_USER`, `SSH_PRIVATE_KEY`, and optionally `VM_SSH_PORT` (default 22) and `DEPLOY_KNOWN_HOSTS`. Optional repository variables: `F1_VM_DIR` (default `F1-project-v2`) and `F1_LOCAL_PORT` (default `8088`).
