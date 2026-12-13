@@ -1,0 +1,133 @@
+# Runs one of the open VM jobs from docs/v2/VM_STATUS.md on the Oracle VM, by hand only
+# (Actions > F1 VM job > Run workflow). It never runs on a push.
+#
+# Long jobs (the chaos backfill waits out FastF1's limit of 500 calls an hour) would outlive a workflow run, so the job
+# is started on the VM in the background with its output in ~/f1-jobs/<job>-<time>.log, and the workflow returns at once.
+# Run the workflow again with job = status to see what is running and the end of each job's newest log.
+# A job that is already running is not started twice.
+#
+#   chaos_backfill       manage.py chaos_backfill --years <years> (deploy 6a7ed6e or later first; hours)
+#   populate_telemetry   manage.py populate_telemetry --year --round --session --force (adds the time channel to old rows)
+#   fetch_regulations    manage.py fetch_corpus --reg-years 2022 2024 --regs 2026:C --limit 10 --ingest
+#                        (the missing 2022 and 2024 Technical and 2026 Section C; registered files are skipped)
+#   status               what is running, and the last 30 lines of each job's newest log
+#
+# Everything runs inside the stack's `web` container with `docker compose exec`; it touches no other project.
+# Uses the same secrets and variables as the deploy workflow (deploy-to-vm.yaml).
+name: F1 VM job
+run-name: ${{ github.actor }} runs ${{ inputs.job }} on vm
+
+on:
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Which job
+        type: choice
+        options: [status, chaos_backfill, populate_telemetry, fetch_regulations]
+        default: status
+      years:
+        description: "chaos_backfill: seasons, like 2018-2026"
+        type: string
+        default: "2018-2026"
+      year:
+        description: "populate_telemetry: season"
+        type: string
+        default: ""
+      round:
+        description: "populate_telemetry: round number"
+        type: string
+        default: ""
+      session:
+        description: "populate_telemetry: session (R, Q, S, FP1...)"
+        type: string
+        default: "R"
+
+concurrency:
+  group: f1-vm-job
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VM_HOST: ${{ secrets.VM_HOST }}
+      VM_USER: ${{ secrets.VM_USER }}
+      VM_SSH_PORT: ${{ secrets.VM_SSH_PORT }}
+      APP_DIR: ${{ vars.F1_VM_DIR || 'F1-project-v2' }}
+      JOB: ${{ inputs.job }}
+      YEARS: ${{ inputs.years }}
+      YEAR: ${{ inputs.year }}
+      ROUND: ${{ inputs.round }}
+      SESSION: ${{ inputs.session }}
+    steps:
+      - name: Check the inputs
+        run: |
+          case "$JOB" in
+            status|fetch_regulations) ;;
+            chaos_backfill)
+              [[ "$YEARS" =~ ^20[0-9]{2}(-20[0-9]{2})?$ ]] || { echo "years must look like 2018-2026 or 2024"; exit 1; } ;;
+            populate_telemetry)
+              [[ "$YEAR" =~ ^20[0-9]{2}$ ]] || { echo "year must be a season like 2023"; exit 1; }
+              [[ "$ROUND" =~ ^[0-9]{1,2}$ ]] || { echo "round must be a number"; exit 1; }
+              [[ "$SESSION" =~ ^[A-Za-z0-9]{1,4}$ ]] || { echo "session must be like R, Q, S or FP1"; exit 1; } ;;
+            *) echo "unknown job $JOB"; exit 1 ;;
+          esac
+
+      - name: Set up SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$VM_HOST" ] || [ -z "$VM_USER" ] || [ -z "$SSH_PRIVATE_KEY" ]; then
+            echo "VM_HOST, VM_USER and SSH_PRIVATE_KEY must be set as repository secrets"; exit 1
+          fi
+          PORT="${VM_SSH_PORT:-22}"
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          if [ -n "$DEPLOY_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -p "$PORT" -H "$VM_HOST" >> ~/.ssh/known_hosts
+          fi
+          printf 'Host vm\n  HostName %s\n  User %s\n  Port %s\n  IdentityFile ~/.ssh/id_ed25519\n  ServerAliveInterval 30\n' \
+            "$VM_HOST" "$VM_USER" "$PORT" > ~/.ssh/config
+
+      - name: Run on the VM
+        run: |
+          ssh vm "APP_DIR='$APP_DIR' JOB='$JOB' YEARS='$YEARS' YEAR='$YEAR' ROUND='$ROUND' SESSION='$SESSION' bash -s" <<'EOF'
+          set -euo pipefail
+          LOGS=~/f1-jobs
+          mkdir -p "$LOGS"
+          cd ~/"$APP_DIR" 2>/dev/null || { echo "~/$APP_DIR does not exist"; exit 1; }
+
+          running() { [ -f "$LOGS/$1.pid" ] && kill -0 "$(cat "$LOGS/$1.pid")" 2>/dev/null; }
+
+          if [ "$JOB" = status ]; then
+            for j in chaos_backfill populate_telemetry fetch_regulations; do
+              if running "$j"; then echo "== $j: running (pid $(cat "$LOGS/$j.pid"))"; else echo "== $j: not running"; fi
+              last=$(ls -1t "$LOGS"/"$j"-*.log 2>/dev/null | head -1 || true)
+              if [ -n "$last" ]; then echo "-- $last"; tail -n 30 "$last"; fi
+            done
+            exit 0
+          fi
+
+          docker compose ps --status running --services | grep -qx web || { echo "the web container is not running"; exit 1; }
+          if running "$JOB"; then echo "$JOB is already running (pid $(cat "$LOGS/$JOB.pid")); not starting it twice"; exit 1; fi
+
+          case "$JOB" in
+            chaos_backfill)     CMD=(python manage.py chaos_backfill --years "$YEARS") ;;
+            populate_telemetry) CMD=(python manage.py populate_telemetry --year "$YEAR" --round "$ROUND" --session "$SESSION" --force) ;;
+            fetch_regulations)  CMD=(python manage.py fetch_corpus --reg-years 2022 2024 --regs 2026:C --limit 10 --ingest) ;;
+          esac
+
+          LOG="$LOGS/$JOB-$(date -u +%Y%m%dT%H%M%SZ).log"
+          echo "started $(date -u) in ~/$APP_DIR: ${CMD[*]}" > "$LOG"
+          setsid nohup bash -c 'docker compose exec -T web "$@"; echo "exit $? at $(date -u)"' _ "${CMD[@]}" >> "$LOG" 2>&1 < /dev/null &
+          echo $! > "$LOGS/$JOB.pid"
+          sleep 20
+          echo "Started $JOB (pid $(cat "$LOGS/$JOB.pid")). Log on the VM: $LOG"
+          echo "First lines:"; head -n 40 "$LOG"
+          echo "Run this workflow again with job = status to follow it."
+          EOF

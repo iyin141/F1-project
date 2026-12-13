@@ -33,6 +33,14 @@ Stewards (10 of 10 end-to-end after the q007 reference fix), MCP service, Tracin
   says it was deployed or that `chaos_backfill` ran on the VM. Deploy it, then run it and record the result here:
   `docker compose exec -T web python manage.py chaos_backfill` (it waits out FastF1's limit of 500 calls an hour, so expect hours).
 
+## Running the open VM jobs from GitHub
+
+`.github/workflows/vm-jobs.yaml` (Actions > F1 VM job > Run workflow) starts one job in the background on the VM and returns:
+`chaos_backfill` (pick the seasons; deploy 6a7ed6e or later first), `populate_telemetry` with `--force` for one session,
+`fetch_regulations` (the missing 2022 and 2024 Technical and 2026 Section C, then ingest), and `status`, which shows what is running
+and the end of each job's newest log in `~/f1-jobs/`. It uses the deploy workflow's secrets. The Mendeley cross-check is not in it: it
+needs the dataset CSV downloaded to the VM first. `KumoRelational` needs code, not just a run.
+
 ## Open
 
 | Item | Who | Source |
