@@ -1,5 +1,9 @@
 # F1 Control Room v2: VM takeover guide (for the agent that runs the VM)
 
+> **Historical (2026-11-23).** This guide was written for the first takeover. The switch-over happened on 2026-11-25, the app
+> moved to Vercel on 2026-11-30, and deploys now go through GitHub Actions. For the current state read
+> [`docs/v2/VM_STATUS.md`](v2/VM_STATUS.md).
+
 You take over F1 Control Room v2 from the build that ran on the user's Windows PC. All the code-only work is finished, reviewed, merged and pushed. What's left needs the real VM: real data, large downloads, arm64 builds and the production switch-over.
 
 **Start only when `docs/GO` exists on `v2/integration` and contains "go".** If it is missing, stop and tell the user.

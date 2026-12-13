@@ -288,7 +288,7 @@ Claude Code agents wrote the v2 branches in parallel (infra, track map, chaos, s
 
 ## What's DEFERRED-VM
 
-Items that need the Oracle VM, real F1 data or a large download. The ordered procedure is [`docs/v2/VM_RUNBOOK.md`](docs/v2/VM_RUNBOOK.md).
+Items that need the Oracle VM, real F1 data or a large download. The ordered procedure is [`docs/v2/VM_RUNBOOK.md`](docs/v2/VM_RUNBOOK.md). Current state and every open item in one page: [`docs/v2/VM_STATUS.md`](docs/v2/VM_STATUS.md).
 
 | Item | Status | Source |
 |---|---|---|
@@ -314,6 +314,8 @@ Items that need the Oracle VM, real F1 data or a large download. The ordered pro
 | TracingInsights data provider (FastF1 fallback) | **done 2026-11-30**: 2018, 2019, 2020, 2022, 2024, 2026 pulled (2021 partial); gap-season test through the stack and `api.f1controlroomdocs.com` passes (2019 and 2020 = `tracinginsights`, 2022 and 2024 = `fastf1`, 2024 R8 track map = `tracinginsights`). VM scripts in `scripts/vm/` | `docs/v2/TRACINGINSIGHTS.md`, `docs/v2/PROGRESS_2026-11-30.md` |
 | Public end-to-end API run | **done 2026-11-30**: 50 routes through `https://api.f1controlroomdocs.com` (`scripts/vm/e2e.sh`), all 200 after three fixes: unified full-session `make_aware` NameError (500), `auth/me` with the internal key (500), and the 2024 R8 track map | `docs/v2/PROGRESS_2026-11-30.md` |
 | Hero GIF for this README | not made (needs the UI) | `docs/v2/plans/01_F1_CONTROL_ROOM_BACKEND.md` |
+| Chaos backfill 2018 to 2026 and Kumo in `worker-t3` (6a7ed6e, 2026-12-06) | code merged on `v2/integration`; no record of a deploy or of `chaos_backfill` running on the VM | `docs/v2/VM_STATUS.md` |
+| Routine redeploys | **workflow added 2026-12-13**: push to `release` deploys to `~/F1-project-v2` with a database dump first; needs the VM secrets in GitHub | `docs/v2/VM_RUNBOOK.md`, last section |
 
 ## License
 

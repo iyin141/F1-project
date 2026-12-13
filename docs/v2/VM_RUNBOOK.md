@@ -1,5 +1,13 @@
 # VM runbook: bring up v2 on the Oracle VM
 
+> **This VM, after the 2026-11-25 bring-up.** The stack lives in `~/F1-project-v2`, not `~/F1-project` (step 1's `git checkout`
+> inside the live legacy folder would have broken production), and its nginx listens on `127.0.0.1:8088` through the VM override
+> because the host nginx holds port 80 (step 3). Other differences found on the way, all in `VM_RESULTS_2026-11-25.md`:
+> `CREATE EXTENSION pg_trgm` after the Neon restore (finding 1); recreate nginx whenever `web` is recreated or it answers 502
+> (finding 6); `~/.claude` belongs to uid 1001, so the Claude login is a copy in `~/f1-claude` (findings 8 and 11); `worker-rag`
+> needs about 1.7 GB for the retrieval eval but is capped at 1 GB (finding 12); use `python manage.py shell -c`, not `python -c`,
+> for Django code (finding 13). Current state and open items: [`VM_STATUS.md`](VM_STATUS.md). Routine redeploys: the last section.
+
 One ordered checklist, top to bottom. It links the detailed runbooks instead of repeating them. Stop at the first
 step whose "Pass" is not met. Everything runs on the VM (Ubuntu, aarch64, 24 GB) from the repository root, because anything
 that needs real F1 data or a large download belongs here, not on the dev PC.
