@@ -50,16 +50,22 @@ class RedisEventBus:
         except Exception:  # noqa: BLE001
             return False
 
-    async def read(self, task_key: str, start: int) -> list[dict]:
+    def connect(self):
+        """One async client per open stream (it used to open a new connection on every 200 ms poll)."""
         import redis.asyncio as aioredis
 
         from api.services.pubsub import REDIS_URL
 
-        client = aioredis.from_url(REDIS_URL, decode_responses=True)
+        return aioredis.from_url(REDIS_URL, decode_responses=True)
+
+    async def read(self, task_key: str, start: int, client=None) -> list[dict]:
+        own = client is None
+        client = client or self.connect()
         try:
             return [json.loads(x) for x in await client.lrange(_key(task_key), start, -1)]
         finally:
-            await client.aclose()
+            if own:
+                await client.aclose()
 
 
 class MemoryEventBus:
@@ -74,7 +80,7 @@ class MemoryEventBus:
     def exists(self, task_key: str) -> bool:
         return task_key in self.events
 
-    async def read(self, task_key: str, start: int) -> list[dict]:
+    async def read(self, task_key: str, start: int, client=None) -> list[dict]:
         return list(self.events.get(task_key, []))[start:]
 
 
@@ -99,23 +105,28 @@ def frame(seq: int, event: dict) -> str:
 
 async def event_stream(task_key: str, bus=None, start: int = 0, timeout: float = STREAM_TIMEOUT, poll: float = 0.2):
     bus = bus or get_bus()
+    client = bus.connect() if hasattr(bus, "connect") else None
     seq, t0, last = start, time.monotonic(), time.monotonic()
-    while True:
-        events = await bus.read(task_key, seq)
-        for ev in events:
-            yield frame(seq, ev)
-            seq += 1
-            last = time.monotonic()
-            if ev.get("type") in TERMINAL:
+    try:
+        while True:
+            events = await bus.read(task_key, seq, client)
+            for ev in events:
+                yield frame(seq, ev)
+                seq += 1
+                last = time.monotonic()
+                if ev.get("type") in TERMINAL:
+                    return
+            now = time.monotonic()
+            if now - t0 > timeout:
+                yield frame(seq, {"type": "error", "code": "timeout", "message": "The assistant took too long; try again."})
                 return
-        now = time.monotonic()
-        if now - t0 > timeout:
-            yield frame(seq, {"type": "error", "code": "timeout", "message": "The assistant took too long; try again."})
-            return
-        if now - last > KEEPALIVE:
-            yield ": keepalive\n\n"
-            last = now
-        await asyncio.sleep(poll)
+            if now - last > KEEPALIVE:
+                yield ": keepalive\n\n"
+                last = now
+            await asyncio.sleep(poll)
+    finally:
+        if client is not None:
+            await client.aclose()
 
 
 def sse_response(task_key: str, bus=None, start: int = 0) -> StreamingHttpResponse:
