@@ -29,7 +29,10 @@ def client():
 
 
 @pytest.fixture
-def wired(monkeypatch):
+def wired(monkeypatch, db):
+    from django.core.cache import cache
+
+    cache.clear()  # visitor counters, the answer cache and the in-flight counter start empty in every test
     bus = sse.MemoryEventBus()
     sse.set_bus(bus)
     runner = FakeRunner(
@@ -65,7 +68,8 @@ def test_stream_event_order_and_content(client, wired):
     assert kinds.index("token") > kinds.index("status")
     assert [i for _, _, i in ev] == [str(n) for n in range(len(ev))]            # contiguous ids (replayable)
     phases = [d["phase"] for k, d, _ in ev if k == "status"]
-    assert phases == ["queued", "solving", "searching", "solving", "composing"]
+    assert phases == ["queued", "solving", "searching", "composing"]           # router: no planner round
+    assert kinds.index("sources") < kinds.index("token")                         # passages shown before the answer
     cites = next(d for k, d, _ in ev if k == "citations")["citations"]
     assert cites[0]["article"] == "B1.9.5" and cites[0]["page"] == 14 and cites[0]["url"] == "https://www.fia.com/x.pdf"
     done = ev[-1][1]
@@ -83,7 +87,7 @@ def test_llm_failure_streams_an_error_event_as_the_last_frame(client, wired, mon
     from api.assistant.llm import RateLimited
 
     bus, _ = wired
-    monkeypatch.setattr(tasks, "RUNNER_FACTORY", lambda: FakeRunner([RateLimited("limit")]))
+    monkeypatch.setattr(tasks, "RUNNER_FACTORY", lambda: FakeRunner(answer_error=RateLimited("limit")))
     ev = parse_sse(client.post(URL, {"question": "What is a penalty?"}, format="json"))
     assert ev[-1][0] == "error" and ev[-1][1]["code"] == "rate_limited" and "done" not in [k for k, _, _ in ev]
 

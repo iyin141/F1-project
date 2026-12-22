@@ -17,9 +17,10 @@ from pathlib import Path
 from django.db import connection, transaction
 from django.utils import timezone
 
+from .articles import articles_in_text, is_changelog_text
 from .chunking import Chunk, chunk_pages, embedding_input
 from .fetch import data_dir
-from .models import DocChunk, DocumentSource
+from .models import ChunkArticle, DocChunk, DocumentSource
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,22 @@ def _fill_tsvector(source: DocumentSource) -> None:
             "UPDATE assistant_docchunk SET search_vector = to_tsvector('english', text) WHERE source_id = %s",
             [source.pk],
         )
+
+
+def index_chunk_articles(source: DocumentSource) -> dict:
+    """(Re)build the article index and changelog flags of one source from its stored chunk text. Call inside a
+    transaction (ingest does; the backfill command wraps each source in one). No PDF parsing, no embedding."""
+    ChunkArticle.objects.filter(chunk__source=source).delete()
+    rows, changelog = [], 0
+    for chunk in source.chunks.only("id", "text", "is_changelog"):
+        flag = is_changelog_text(chunk.text)
+        if flag != chunk.is_changelog:
+            DocChunk.objects.filter(pk=chunk.pk).update(is_changelog=flag)
+        changelog += flag
+        rows += [ChunkArticle(chunk_id=chunk.pk, number=sp.number[:40], year=source.year, doc_type=source.doc_type,
+                              start=sp.start, end=sp.end) for sp in articles_in_text(chunk.text)]
+    ChunkArticle.objects.bulk_create(rows, batch_size=500)
+    return {"spans": len(rows), "changelog_chunks": changelog}
 
 
 def ingest_source(source: DocumentSource, embed=None, force: bool = False, parse=parse_pdf) -> dict:
@@ -64,8 +81,9 @@ def ingest_source(source: DocumentSource, embed=None, force: bool = False, parse
         source.chunks.all().delete()  # only reached on force=True or a never-ingested source
         DocChunk.objects.bulk_create(rows, batch_size=200)
         _fill_tsvector(source)
+        index = index_chunk_articles(source)
         source.page_count = len(pages)
         source.ingested_at = timezone.now()
         source.save(update_fields=["page_count", "ingested_at"])
-    logger.info("[assistant] ingested source=%s chunks=%d", source.pk, len(rows))
-    return {"status": "ingested", "source_id": source.pk, "chunks": len(rows)}
+    logger.info("[assistant] ingested source=%s chunks=%d spans=%d", source.pk, len(rows), index["spans"])
+    return {"status": "ingested", "source_id": source.pk, "chunks": len(rows), **index}

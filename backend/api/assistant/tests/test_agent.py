@@ -1,4 +1,4 @@
-"""The agent with a fake runner and fake retrieval: planning, the round bound, citations, evidence-not-found."""
+"""The planner-mode agent (STEWARDS_AGENT_MODE=planner) with a fake runner and fake retrieval: planning, the round bound, citations, evidence-not-found."""
 import pytest
 
 from api.assistant import agent, tools
@@ -32,7 +32,7 @@ ANSWER = {"action": "answer"}
 def run(plans, answer="A 5 second penalty applies [E1].", retrieve=None, question="What penalty for a collision?", year=None, rnd=None):
     events = []
     runner = FakeRunner(plans, answer)
-    res = agent.run_agent(question, year, rnd, runner=runner, emit=events.append, retrieve=retrieve or retriever())
+    res = agent.run_agent(question, year, rnd, runner=runner, emit=events.append, retrieve=retrieve or retriever(), mode="planner")
     return runner, events, res
 
 
@@ -218,7 +218,7 @@ def test_a_later_round_answer_is_honoured():
 def test_auth_expired_ends_with_an_error_event_and_no_done():
     events = []
     runner = FakeRunner([AuthExpired("expired")])
-    agent.run_agent("q?", None, None, runner=runner, emit=events.append, retrieve=retriever())
+    agent.run_agent("q?", None, None, runner=runner, emit=events.append, retrieve=retriever(), mode="planner")
     assert types(events)[-1] == "error" and events[-1]["code"] == "auth_expired" and "done" not in types(events)
 
 

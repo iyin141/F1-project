@@ -227,11 +227,12 @@ class ClaudeRunner:
 
 class FakeRunner:
     """Scripted runner for tests: `plans` is a list of dicts (or Exceptions) returned in order; `answer` is the
-    text streamed in word-sized deltas. Records every prompt."""
+    text streamed in word-sized deltas (`answer_error` is raised instead when set). Records every prompt."""
 
-    def __init__(self, plans=None, answer="", cost_usd=0.0):
+    def __init__(self, plans=None, answer="", cost_usd=0.0, answer_error: Exception | None = None):
         self.plans = list(plans or [])
         self.answer = answer
+        self.answer_error = answer_error
         self.plan_prompts: list[str] = []
         self.answer_prompts: list[str] = []
         self.cost_usd = cost_usd
@@ -248,6 +249,8 @@ class FakeRunner:
     def stream_answer(self, prompt, system):
         self.calls += 1
         self.answer_prompts.append(prompt)
+        if self.answer_error is not None:
+            raise self.answer_error
         words = self.answer.split(" ")
         for i, w in enumerate(words):
             yield "delta", (w if i == 0 else " " + w)
