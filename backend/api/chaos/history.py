@@ -5,18 +5,23 @@ the tally only AFTER its own row is built, which is what makes the history leaka
 Race dict (what tests build by hand):
   year, round, circuit (slug or schedule location), ctype ('street'|'permanent'|'hybrid'|None), profile {numeric traits},
   total_laps, weather {...}, drivers {code: {team, grid}}, agg (labels.aggregate_labels output),
-  events [{type, lap, end_lap}] (SC/VSC/red), lane [pit-lane seconds].
+  events [{type, lap, end_lap}] (SC/VSC/red), incidents [{driver, lap}] (accident/collision retirements), lane [pit-lane seconds].
+  Driver dict (v2): team, cid (lineage id), grid, number, finish (position), status, laps, outcome (finish|dnf|excluded).
 """
 import logging
 import statistics
 from collections import defaultdict
 
 from . import labels as L
+from . import lineage as LN
 
 RACE_TARGETS = L.TARGETS  # race and lap_window scopes
 DRIVER_TARGETS = ["dnf_mechanical", "dnf_incident", "slow_stop", "unlucky_stop"]  # sc_vsc_red is not a driver trait
 logger = logging.getLogger(__name__)
 PRIOR_M = 8.0  # ponytail: one fixed shrinkage strength (pseudo-races) for every level; tune per level from the backtest
+TEAM_ONLY = ("dnf_mechanical",)  # a car failure belongs to the car: team level only, never the driver (decision 4)
+_FINISHED = ("finished", "lapped")
+_EXCLUDED = ("disqualified", "excluded", "did not start", "did not qualify", "did not prequalify", "withdrew")
 
 
 def race_key(r) -> tuple:
@@ -50,6 +55,32 @@ def _warn_once(key, msg, *args):
         logger.warning(msg, *args)
 
 
+def driver_ids(results, rows) -> dict:
+    """driver number -> 3-letter code. The results row's own `driver_code` (stored by chaos_backfill from Jolpica) wins;
+    pit-stop / position rows fill the rest. Without either a driver is keyed `#<number>`, which splits their history:
+    exactly the lap-1 crash victims, who have no pit stop. tests/test_identity.py fails on that."""
+    ids = {}
+    for r in rows:
+        if r.get("driver_number") is not None and r.get("driver_code"):
+            ids[r["driver_number"]] = r["driver_code"]
+    for r in results:
+        if r.get("driver_number") is not None and r.get("driver_code"):
+            ids[r["driver_number"]] = r["driver_code"]
+    return ids
+
+
+def outcome_of(r) -> str:
+    """'finish' (ranked), 'dnf' (retired, classified or not), 'excluded' (DSQ, DNS: left out of ranking and scoring)."""
+    s = str(r.get("status") or "").strip().lower()
+    if s in _FINISHED or s.startswith("+"):
+        return "finish"
+    if s in _EXCLUDED:
+        return "excluded"
+    if s in ("", "unknown", "nan") and not r.get("retirement_cause"):
+        return "finish" if r.get("position") else "excluded"
+    return "dnf"
+
+
 def race_meta(year, rnd, lookup) -> dict:
     """Circuit identity and traits for a race from the stored schedule (works for a race with no results yet).
     `circuit_matched` is False when the schedule has no such round or no seed circuit matches; both are logged loudly."""
@@ -76,7 +107,7 @@ def load_races(up_to=None) -> list[dict]:
     from .models import RaceEventLabel
     from .tasks import _rows
 
-    lookup, out = circuit_lookup(), []
+    lookup, out, smap = circuit_lookup(), [], L.load_status_map()
     for rr in RaceResultData.objects.filter(session="R").order_by("year", "round_number"):
         y, n = rr.year, rr.round_number
         if up_to and (y, n) > up_to:
@@ -85,19 +116,23 @@ def load_races(up_to=None) -> list[dict]:
         if not results:
             continue
         stops = _rows(PitStopData, y, n)
-        ids = {}
-        for r in stops + _rows(PositionData, y, n):
-            if r.get("driver_number") is not None and r.get("driver_code"):
-                ids[r["driver_number"]] = r["driver_code"]
-        drivers = {ids.get(r.get("driver_number"), f"#{r.get('driver_number')}"):
-                   {"team": r.get("team") or "", "grid": r.get("grid_position")} for r in results}
+        ids = driver_ids(results, stops + _rows(PositionData, y, n))
+        drivers = {}
+        for r in results:
+            code = ids.get(r.get("driver_number"), f"#{r.get('driver_number')}")
+            drivers[code] = {"team": r.get("team") or "", "cid": LN.constructor_id(r.get("team")), "grid": r.get("grid_position"),
+                             "number": r.get("driver_number"), "finish": r.get("position"), "status": r.get("status"),
+                             "laps": r.get("laps"), "outcome": outcome_of(r)}
         total = max((r.get("laps") or 0 for r in results), default=0)
         evs = list(RaceEventLabel.objects.filter(year=y, round_number=n).values("type", "driver", "lap", "end_lap"))
         w = WeatherData.objects.filter(year=y, round_number=n, session="R").first()
-        out.append({**race_meta(y, n, lookup), "total_laps": total, "drivers": drivers,
+        out.append({**race_meta(y, n, lookup), "total_laps": total, "drivers": drivers, "stage": "post_race",
+                    "grid_source": "race_result", "entry_source": "race_result",
                     "weather": _weather(list((w.payload or {}).get("data", [])) if w else []),
                     "agg": L.aggregate_labels(evs, total, list(drivers)),
                     "events": [e for e in evs if e["type"] in L.NEUTRAL],
+                    "incidents": [{"driver": e["driver"], "lap": e["lap"]} for e in evs
+                                  if e["type"].startswith("dnf_") and L.target_of(e["type"], smap) == "dnf_incident"],
                     "lane": [s["stop_duration_seconds"] for s in stops if s.get("stop_duration_seconds")]})
     return out
 
@@ -115,6 +150,8 @@ class Counts:
         self.m = m
         self.c = defaultdict(lambda: [0, 0])
         self.lanes = defaultdict(list)  # circuit / "" -> pit-lane seconds seen so far
+        self.laps = defaultdict(list)   # circuit / "" -> race lengths (laps) seen so far
+        self.rain = defaultdict(lambda: [0, 0])  # circuit / "" -> (races with rain, races with weather)
         self.races = 0
 
     def _add(self, scope, t, lvl, name, k, n=1):
@@ -138,10 +175,18 @@ class Counts:
         for code, d in race["drivers"].items():
             for t in DRIVER_TARGETS:
                 k = int(agg["drivers"].get(code, {}).get(t, 0) > 0)
-                for lvl, name in (("g", ""), ("team", d["team"]), ("d", code)):
+                for lvl, name in drv_chain(code, d["team"], t, race["year"]):
                     self._add("drv", t, lvl, name, k)
         self.lanes[circ] += race["lane"]
         self.lanes[""] += race["lane"]
+        if race.get("total_laps"):
+            self.laps[circ].append(race["total_laps"])
+            self.laps[""].append(race["total_laps"])
+        rf = (race.get("weather") or {}).get("rain_frac")
+        if rf is not None:  # read only AFTER the race: a past race's rain is history, this race's is a leak
+            for key in (circ, ""):
+                self.rain[key][0] += int(rf > 0)
+                self.rain[key][1] += 1
 
     def rate(self, scope, t, chain, m=None):
         """Hierarchical Beta-Binomial. chain = [(level, name), ...] broad -> specific; the first must be ('g', '').
@@ -158,6 +203,19 @@ class Counts:
             last = n
         return a / (a + b), a, b, last
 
+    def scheduled_laps(self, circ):
+        """Race length to expect, from earlier races only: the circuit's median, else the field median. The laps a race
+        actually ran (max laps in its results) give away a red-flag or rain-shortened race, so they are never a feature."""
+        v = self.laps.get(circ) or self.laps.get("")
+        return int(statistics.median(v)) if v else None
+
+    def rain_rate(self, circ, m=4.0):
+        """Share of earlier races here with rain, shrunk toward the field share (replaces race-day weather means)."""
+        kg, ng = self.rain.get("", (0, 0))
+        g = (kg + 1) / (ng + 2)
+        k, n = self.rain.get(circ, (0, 0))
+        return (k + m * g) / (n + m)
+
     def lane_rel(self, circ):
         """Circuit median pit-lane time over the global median, from earlier races only (None until both exist)."""
         c, g = self.lanes.get(circ), self.lanes.get("")
@@ -173,13 +231,43 @@ def win_chain(race, window):
     return [("g", f"{s}|")] + ([("t", f"{s}|{race['ctype']}")] if race["ctype"] else []) + [("c", f"{s}|{race['circuit']}")]
 
 
-def drv_chain(code, team):
-    return [("g", ""), ("team", team), ("d", code)]
+def drv_chain(code, team, target="", year=0):
+    """Driver-scope chain. Teams are keyed by stable constructor id (lineage), so renamed teams keep their history.
+    Mechanical failures stop at the team (split at 2026 for a new power unit); the other targets go down to the driver."""
+    if target in TEAM_ONLY:
+        return [("g", ""), ("team", LN.mech_key(team, year))]
+    return [("g", ""), ("team", LN.constructor_id(team)), ("d", code)]
+
+
+def qualifying_field(year, rnd, hist) -> dict:
+    """{code: driver dict} from stored qualifying results, grid = qualifying position (grid penalties are not applied:
+    say so wherever the grid is shown). {} when qualifying is not stored yet. Codes come from the driver numbers seen in
+    earlier races (latest wins)."""
+    from api.models import QualifyingResultData
+
+    q = QualifyingResultData.objects.filter(year=year, round_number=rnd).first()
+    rows = ((q.payload or {}).get("results") or (q.payload or {}).get("data") or []) if q else []
+    num2code = {}
+    for r in hist:
+        for code, d in r["drivers"].items():
+            if d.get("number") is not None and not code.startswith("#"):
+                num2code[d["number"]] = code
+    out = {}
+    for i, r in enumerate(sorted(rows, key=lambda r: r.get("position") or 99)):
+        num = r.get("driver_number")
+        code = r.get("driver_code") or num2code.get(num, f"#{num}")
+        out[code] = {"team": r.get("team") or "", "cid": LN.constructor_id(r.get("team")), "grid": r.get("position") or i + 1,
+                     "number": num, "finish": None, "status": None, "laps": None, "outcome": None}
+    return out
 
 
 def target_race(year, rnd):
-    """(history, target) for predicting one race. history = stored races strictly before it. target = the race
-    itself if it has a result, else a stub built from the schedule: latest field, median past length, no labels."""
+    """(history, target) for predicting one race. history = stored races strictly before it. target = the race itself if
+    it has a result, else a stub built from the schedule.
+
+    The stub never borrows a grid: after qualifying it takes the field and grid from stored qualifying
+    (stage post_qualifying); before that the field is the previous race's entry list with grid None (stage
+    pre_qualifying), and anything that needs a grid (the simulator) waits. Copying the last race's grid was a leak."""
     key = (year, rnd)
     races = load_races(up_to=key)
     hist = [r for r in races if race_key(r) < key]
@@ -191,8 +279,15 @@ def target_race(year, rnd):
     meta = race_meta(year, rnd, circuit_lookup())
     laps = sorted(r["total_laps"] for r in hist)
     total = laps[len(laps) // 2]
-    drivers = hist[-1]["drivers"]
-    return hist, {**meta, "total_laps": total, "drivers": drivers, "weather": {}, "events": [], "lane": [],
+    field = qualifying_field(year, rnd, hist)
+    if field:
+        drivers, stage, grid_src, entry_src = field, "post_qualifying", "qualifying", "qualifying"
+    else:
+        drivers = {c: {**d, "grid": None, "finish": None, "status": None, "laps": None, "outcome": None}
+                   for c, d in hist[-1]["drivers"].items()}
+        stage, grid_src, entry_src = "pre_qualifying", "none", "previous_race"
+    return hist, {**meta, "total_laps": total, "drivers": drivers, "weather": {}, "events": [], "incidents": [], "lane": [],
+                  "stage": stage, "grid_source": grid_src, "entry_source": entry_src,
                   "agg": L.aggregate_labels([], total, list(drivers))}
 
 

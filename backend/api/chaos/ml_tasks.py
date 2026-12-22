@@ -2,7 +2,11 @@
 ml worker; importing this module (or api.chaos.tasks) never loads them (tested).
 
 run_kumo            : in-context Kumo Tabular per (scope, target); context = earlier races, query = the target race.
-calibrate_and_store : isotonic calibration fitted on stored backtest predictions, written as its own ModelRun.
+calibrate_and_store : logistic (Platt) calibration fitted on stored earlier raw predictions, written as its own ModelRun.
+                      v1 used isotonic with a 200-point minimum: it overfits small sets (Kull et al. 2017) and on race
+                      scope it would have needed about nine seasons of live runs, so it never switched on.
+
+Kumo is no longer served by default (2026-12-22 rebuild): `auto` serves the baseline; Kumo answers only when asked for.
 
 Raw and calibrated predictions live in separate ModelRuns (`kumo_tabular`, `kumo_tabular_calibrated`) so later
 backtests always fit calibration on RAW outputs (no feedback loop).
@@ -16,14 +20,14 @@ from django.db import transaction
 
 from . import features as F
 from . import history as H
-from .metrics import reliability
+from .metrics import log_loss, reliability  # noqa: F401  (log_loss re-exported for tests)
 from .models import ChaosPrediction, FeatureSet, ModelRun
 
 logger = logging.getLogger(__name__)
 
 RAW_MODEL, CAL_MODEL = "kumo_tabular", "kumo_tabular_calibrated"
 MAX_CONTEXT = 50_000          # under Kumo's 60,000-row pretraining scope; sampled above this
-CAL_MIN_POINTS = 200          # isotonic needs enough backtest points, else identity
+CAL_MIN_POINTS = 60           # two parameters: tens of points per cell are enough; below this, identity
 SCOPE_TARGETS = {"race": H.RACE_TARGETS, "driver": H.DRIVER_TARGETS, "lap_window": H.RACE_TARGETS}
 
 
@@ -145,8 +149,7 @@ def run_kumo(year: int, round_number: int) -> dict:
         q = q[(q["id_year"] == year) & (q["id_round"] == round_number)]
         if ctx.empty or q.empty:
             continue
-        groups = F.column_groups(q)
-        cols = [c for c in groups["feature"] if c not in groups["live_only"] and c in ctx.columns]
+        cols = [c for c in F.model_columns(q) if c in ctx.columns]  # same columns as the backtest (no `year`)
         used_cols[scope] = len(cols)
         if len(ctx) > MAX_CONTEXT:
             ctx = ctx.sample(MAX_CONTEXT, random_state=1234)
@@ -189,12 +192,28 @@ def _backtest_points(scope, target, key, races_by_key):
     return np.array(ps), np.array(ys)
 
 
+def _logit(p):
+    p = np.clip(np.asarray(p, float), 1e-6, 1 - 1e-6)
+    return np.log(p / (1 - p))
+
+
+def platt(ps, ys):
+    """(f, (slope, intercept)) with f(p) = sigmoid(slope * logit(p) + intercept), or None when the slope is not positive
+    (a decreasing map would reverse the order of the predictions and the p10/p90 band)."""
+    from sklearn.linear_model import LogisticRegression  # noqa: PLC0415
+
+    lr = LogisticRegression(C=1e6, max_iter=1000).fit(_logit(ps).reshape(-1, 1), np.asarray(ys, int))
+    a, b = float(lr.coef_[0][0]), float(lr.intercept_[0])
+    if a <= 0:
+        return None
+    return (lambda v: 1 / (1 + np.exp(-(a * _logit(v) + b)))), (a, b)
+
+
 @shared_task(name="api.chaos.ml_tasks.calibrate_and_store", max_retries=0)
 def calibrate_and_store(year: int, round_number: int) -> dict:
-    """Calibrated copy of the race's raw Kumo predictions. Isotonic regression per (scope, target), fitted on raw
-    predictions of EARLIER races whose outcomes are known; identity (flagged in ModelRun.calibration) when there
-    are fewer than CAL_MIN_POINTS points or only one outcome class."""
-    from sklearn.isotonic import IsotonicRegression  # noqa: PLC0415
+    """Calibrated copy of the race's raw Kumo predictions. Logistic (Platt) calibration per (scope, target) on the logit
+    of raw predictions of EARLIER races whose outcomes are known; identity (flagged in ModelRun.calibration) when there
+    are fewer than CAL_MIN_POINTS points, only one outcome class, or the fitted slope is not positive."""
 
     from .tasks import _git_sha
 
@@ -210,11 +229,11 @@ def calibrate_and_store(year: int, round_number: int) -> dict:
             if not cur:
                 continue
             ps, ys = _backtest_points(scope, t, key, races_by_key)
-            if len(ps) >= CAL_MIN_POINTS and len(set(ys)) == 2:
-                iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(ps, ys)
-                f = lambda v: iso.predict(np.asarray(v, float))  # noqa: E731
-                cal[f"{scope}|{t}"] = {"method": "isotonic", "n": int(len(ps)), **reliability(f(ps), ys),
-                                       "raw_ece": reliability(ps, ys)["ece"]}
+            fit = platt(ps, ys) if len(ps) >= CAL_MIN_POINTS and len(set(ys)) == 2 else None
+            if fit is not None:
+                f, (a, b) = fit
+                cal[f"{scope}|{t}"] = {"method": "logistic", "n": int(len(ps)), "slope": a, "intercept": b,
+                                       **reliability(f(ps), ys), "raw_ece": reliability(ps, ys)["ece"]}
                 fitted += 1
             else:
                 f = lambda v: np.asarray(v, float)  # noqa: E731

@@ -105,7 +105,12 @@ services:
       <<: *w-env-t1
       CELERY_WORKER_NAME: worker_tier3
       CHAOS_FEATURES_DIR: /features
-      CHAOS_ENABLE_KUMO: "true"   # the chaos pipeline also queues run_kumo + calibrate_and_store for each race
+      # Chaos v2 (2026-12-22): Kumo is no longer served by default, so the pipeline stops spending ~18 min of CPU per race
+      # on it. "true" queues run_kumo + calibrate_and_store again; CHAOS_SERVE_KUMO=1 (web) serves it by default again.
+      CHAOS_ENABLE_KUMO: "false"
+      CHAOS_SIM_N: "4000"          # simulated races per mode for run_simulation
+      CHAOS_SIM_BOOT: "8"          # pace bootstrap refits per forecast
+      CHAOS_FETCH_QUALIFYING: "1"  # refresh_chaos stores the coming race's qualifying (FastF1) so the forecast gets a grid
     volumes:
       - f1_cache:/app/f1_cache
       - app_logs:/app/logs

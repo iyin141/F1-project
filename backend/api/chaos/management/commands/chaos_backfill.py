@@ -1,10 +1,12 @@
 """Fill the chaos data set for every finished race of the given seasons, then rebuild labels, features and predictions.
 
-  python manage.py chaos_backfill --years 2018-2026 [--skip-ingest] [--skip-predict]
+  python manage.py chaos_backfill --years 2018-2026 [--skip-ingest] [--skip-predict] [--codes-only] [--simulate]
 
 Safe to rerun: a race whose pit stops already carry durations and whose results already have causes is not reloaded.
 Retirement causes: FastF1 only says "Retired" from 2023 on, so the cause is read from Jolpica (to 2022) or the
 race classification table on Wikipedia (2023 on, CC BY-SA) and stored as results[i]["retirement_cause"].
+Driver codes (2026-12-22 rebuild): Jolpica's three-letter code is stored as results[i]["driver_code"], so a driver with
+no pit stop or position row (a lap-1 crash) is no longer keyed "#<number>". --codes-only does just that pass.
 """
 import io
 import json
@@ -50,7 +52,8 @@ def jolpica_results(year, rnd):
 
 def jolpica_rows(jolpica):
     """Result rows built from Jolpica alone, for the rare session FastF1 returns without car numbers (2018 R1)."""
-    return [{"position": int(j["position"]), "driver_number": n, "grid_position": int(j["grid"]), "points": int(float(j["points"])),
+    return [{"position": int(j["position"]), "driver_number": n, "driver_code": (j.get("Driver") or {}).get("code"),
+             "grid_position": int(j["grid"]), "points": int(float(j["points"])),
              "driver_name": f"{j['Driver']['givenName']} {j['Driver']['familyName']}", "team": j["Constructor"]["name"],
              "status": j["status"], "laps": int(j["laps"]), "gap": None, "fastest_lap": None, "fastest_lap_of_race": False}
             for n, j in jolpica.items()]
@@ -60,6 +63,8 @@ def fill_results(results, jolpica):
     """FastF1 without Ergast leaves status (and sometimes position / grid) as NaN for many races."""
     for r in results:
         j = jolpica.get(r.get("driver_number"), {})
+        if not r.get("driver_code") and (j.get("Driver") or {}).get("code"):
+            r["driver_code"] = j["Driver"]["code"]
         if not isinstance(r.get("status"), str) or not r["status"].strip():
             r["status"] = j.get("status") or "Unknown"
         for key, src in (("position", "position"), ("grid_position", "grid"), ("points", "points")):
@@ -109,6 +114,20 @@ def add_causes(row, event_name):
             r["retirement_cause"] = c
     row.save()
     return sum(not r.get("retirement_cause") for r in todo)
+
+
+def add_codes(row) -> int:
+    """Store Jolpica's driver code on every result row that lacks one. Returns rows still without a code."""
+    results = row.payload.get("results", [])
+    if all(r.get("driver_code") for r in results):
+        return 0
+    jol = jolpica_results(row.year, row.round_number)
+    for r in results:
+        code = (jol.get(r.get("driver_number"), {}).get("Driver") or {}).get("code")
+        if code and not r.get("driver_code"):
+            r["driver_code"] = code
+    row.save()
+    return sum(not r.get("driver_code") for r in results)
 
 
 def _complete(year, rnd):
@@ -186,6 +205,8 @@ class Command(BaseCommand):
         p.add_argument("--years", default="2018-2026")
         p.add_argument("--skip-ingest", action="store_true")
         p.add_argument("--skip-predict", action="store_true")
+        p.add_argument("--codes-only", action="store_true", help="only store Jolpica driver codes on stored results, then relabel")
+        p.add_argument("--simulate", action="store_true", help="also store a post-race simulator run per race (slow: seconds per race)")
 
     def handle(self, *a, **o):
         from api.chaos import tasks as T
@@ -193,7 +214,13 @@ class Command(BaseCommand):
         lo, _, hi = o["years"].partition("-")
         races = [(y, r) for y in range(int(lo), int(hi or lo) + 1) for r in finished_races(y)]
         say = lambda m: print(m, flush=True)  # noqa: E731
-        for y, race in ([] if o["skip_ingest"] else races):
+        for y, race in (races if o["codes_only"] else []):
+            row = RaceResultData.objects.filter(year=y, round_number=race["round"], session="R").first()
+            try:
+                say(f"codes {y} R{race['round']}: {'no results' if row is None else str(add_codes(row)) + ' still missing'}")
+            except Exception as exc:  # noqa: BLE001
+                say(f"codes {y} R{race['round']} FAILED: {exc}")
+        for y, race in ([] if o["skip_ingest"] or o["codes_only"] else races):
             rnd = race["round"]
             try:
                 while True:
@@ -205,6 +232,8 @@ class Command(BaseCommand):
                         time.sleep(600)
                 row = RaceResultData.objects.filter(year=y, round_number=rnd, session="R").first()
                 missing = add_causes(row, race["name"]) if row else "no results"
+                if row:
+                    add_codes(row)
                 try:
                     ti_fallback(y, rnd, race["name"])
                 except Exception as exc:  # noqa: BLE001
@@ -221,3 +250,6 @@ class Command(BaseCommand):
             return
         for y, race in races:
             say(f"baseline {y} R{race['round']}: {T.run_baseline(y, race['round'])['status']}")
+        if o["simulate"]:
+            for y, race in races:
+                say(f"simulation {y} R{race['round']}: {T.run_simulation(y, race['round'])['status']}")

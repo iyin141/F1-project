@@ -62,4 +62,11 @@ app.conf.beat_schedule = {
         "task": "api.chaos.tasks.refresh_chaos",
         "schedule": crontab(minute=0, hour=6, day_of_week="wed"),
     },
+    # 2026-12-22 rebuild: Saturday 23:00 UTC is after qualifying and before the start of every Sunday race (the earliest,
+    # Australia, is about 04:00 UTC Sunday), so the coming race gets its post-qualifying forecast with a real grid.
+    # A Saturday race (Bahrain and Jeddah in 2024) is over by then: run refresh_chaos by hand after its qualifying.
+    "chaos-refresh-after-qualifying": {
+        "task": "api.chaos.tasks.refresh_chaos",
+        "schedule": crontab(minute=0, hour=23, day_of_week="sat"),
+    },
 }

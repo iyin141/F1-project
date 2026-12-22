@@ -1,0 +1,25 @@
+# Team name (as FastF1 / Jolpica write it, matched case-insensitively after trimming) -> stable constructor id.
+# One id per entry (the same factory under its successive names), so a renamed team keeps its history.
+# Bump `version` on any edit. Unknown names fall through to a slug of the name and are logged once.
+version: "1"
+
+constructors:
+  red_bull: ["Red Bull Racing", "Red Bull", "Red Bull Racing Honda", "Red Bull Racing Honda RBPT", "Red Bull Racing RBPT", "Oracle Red Bull Racing"]
+  racing_bulls: ["Toro Rosso", "Scuderia Toro Rosso", "STR", "AlphaTauri", "Scuderia AlphaTauri", "AlphaTauri Honda", "RB", "RB F1 Team", "Visa Cash App RB", "Racing Bulls", "Visa Cash App Racing Bulls"]
+  aston_martin: ["Force India", "Sahara Force India", "Racing Point Force India", "Racing Point", "BWT Racing Point", "Aston Martin", "Aston Martin Aramco", "Aston Martin Aramco Cognizant"]
+  alpine: ["Renault", "Renault F1 Team", "Alpine", "Alpine F1 Team", "BWT Alpine F1 Team"]
+  audi: ["Sauber", "Alfa Romeo", "Alfa Romeo Racing", "Alfa Romeo F1 Team ORLEN", "Alfa Romeo F1 Team Stake", "Kick Sauber", "Stake F1 Team Kick Sauber", "Audi", "Audi F1 Team"]
+  mercedes: ["Mercedes", "Mercedes-AMG Petronas", "Mercedes AMG Petronas F1 Team"]
+  ferrari: ["Ferrari", "Scuderia Ferrari", "Scuderia Ferrari HP"]
+  mclaren: ["McLaren", "McLaren F1 Team", "McLaren Renault", "McLaren Mercedes"]
+  williams: ["Williams", "Williams Racing", "Williams Mercedes"]
+  haas: ["Haas F1 Team", "Haas", "MoneyGram Haas F1 Team", "Uralkali Haas F1 Team"]
+  cadillac: ["Cadillac", "Cadillac F1 Team"]
+
+# Teams with a power unit (engine) from a supplier that is new to them in 2026. Their mechanical-failure history
+# before 2026 says little about the new unit, so from 2026 on their mechanical rate is pooled under a fresh key
+# (`<id>@pu2026`) that starts from the field rate. Decision 4 of the 2026-12-22 review.
+new_pu_2026: [red_bull, racing_bulls, aston_martin, audi, cadillac]
+
+# Teams with no history at all when they enter (the pace model gives them the average constructor until they race).
+new_entrants: {cadillac: 2026}

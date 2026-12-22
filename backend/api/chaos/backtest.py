@@ -1,11 +1,12 @@
-"""Leave-one-season-out backtest for Chaos Point (plan 01 Phase 2 Evaluation).
+"""Rolling-origin (forward-in-time) backtest of the event models (2026-12-22 rebuild; replaces leave-one-season-out).
 
-For each held-out season S:
-  * ONE feature pass over all races in time order in which races of S are built from history but never ADDED to it
-    (`features.build_tables(no_update=...)`). So training rows never carry S in their history features and the
-    held-out rows only know earlier training races. Every model sees exactly these rows (identical splits).
-  * Prior strength m is chosen from a small grid on the TRAINING seasons only (sequential baseline Brier over rows
-    of seasons != S), never looking at S.
+For each scored season S (every season with at least MIN_TRAIN_SEASONS earlier seasons):
+  * ONE feature pass over all races in time order; every row's history features come from strictly earlier races,
+    exactly as a live forecast would see them (a race in S knows the earlier races of S, as it would live).
+  * Models are fitted on rows of seasons BEFORE S only and scored on S. v1 (leave-one-season-out) fitted the 2019 fold on
+    2022-2026 rows, so later seasons predicted earlier ones and every reported number was optimistic.
+  * Prior strength m is chosen from a small grid on the training seasons only (sequential baseline Brier over rows
+    of seasons < S), never looking at S.
   * Models: `beta_binomial` (the hierarchical posterior columns of the feature table, i.e. the baseline), `lightgbm`
     (CPU reference), `kumo` (through the TabularModel interface). A model whose dependency is missing is skipped
     and named in the report.
@@ -24,9 +25,10 @@ from . import metrics as Mx
 from .ml_tasks import SCOPE_TARGETS, TabularModel
 
 GRID = (2.0, 4.0, 8.0, 16.0, 32.0)
+MIN_TRAIN_SEASONS = 2  # burn-in: the first scored season has two full seasons behind it
 BASELINE = "beta_binomial"
 ESTIMATORS = 4
-DROP_FEATURES = ("year",)  # a raw calendar year can not transfer to a held-out season; era_2022 carries the regulation change
+DROP_FEATURES = F.DROP_FEATURES
 
 
 # ---- optional models --------------------------------------------------------------------------------------------
@@ -85,21 +87,24 @@ def baseline_col(scope, target) -> str:
 
 
 def _train_brier(tables, held) -> float:
-    """Mean over (scope, target) of the sequential baseline Brier on rows of seasons != held."""
+    """Mean over (scope, target) of the sequential baseline Brier on rows of seasons before `held`."""
     vals = []
     for scope, targets in SCOPE_TARGETS.items():
         t = tables[scope]
-        t = t[t["id_year"] != held]
+        t = t[t["id_year"] < held]
         for tg in targets:
             vals.append(Mx.brier(t[baseline_col(scope, tg)], t[f"y_{tg}"]))
     return float(np.mean(vals))
 
 
-def tune_prior(races, held, grid=GRID):
-    """Pick m on training seasons only. Returns (m, tables built with that m, {m: loss})."""
+def tune_prior(races, held, grid=GRID, cache=None):
+    """Pick m on training seasons only. Returns (m, tables built with that m, {m: loss}). `cache` {m: tables} lets
+    the folds share one feature pass per m (the tables do not depend on the held season any more)."""
     best, losses = None, {}
     for m in grid:
-        tabs = F.build_tables(races, no_update=lambda r: r["year"] == held, m=m)
+        tabs = cache[m] if cache is not None and m in cache else F.build_tables(races, m=m)
+        if cache is not None:
+            cache[m] = tabs
         losses[m] = _train_brier(tabs, held)
         if best is None or losses[m] < losses[best[0]]:
             best = (m, tabs)
@@ -110,16 +115,16 @@ def _xy(df, cols, target):
     return df[cols].to_numpy(dtype=float), df[f"y_{target}"].to_numpy(dtype=int)
 
 
-def run_fold(races, held, registry, grid=GRID):
-    """-> (chosen m, {model: {(scope, target): (p, y)}}, skipped cells). Identical rows for every model."""
-    m, tabs, losses = tune_prior(races, held, grid)
+def run_fold(races, held, registry, grid=GRID, cache=None):
+    """-> (chosen m, {model: {(scope, target): (p, y)}}, skipped cells). Train = seasons before `held`. Identical rows for
+    every model."""
+    m, tabs, losses = tune_prior(races, held, grid, cache)
     out = {BASELINE: {}, **{k: {} for k in registry}}
     skipped_cells = []
     for scope, targets in SCOPE_TARGETS.items():
         tab = tabs[scope]
-        train, test = tab[tab["id_year"] != held], tab[tab["id_year"] == held]
-        g = F.column_groups(tab)
-        cols = [c for c in g["feature"] if c not in g["live_only"] and c not in DROP_FEATURES]
+        train, test = tab[tab["id_year"] < held], tab[tab["id_year"] == held]
+        cols = F.model_columns(tab)
         for tg in targets:
             Xtr, ytr = _xy(train, cols, tg)
             if len(set(ytr)) < 2 or test.empty:
@@ -169,14 +174,15 @@ def run_backtest(races, registry=None, skipped=None, seasons=None, grid=GRID) ->
     """races: ordered race dicts (history.load_races). registry: {name: factory} of optional models."""
     registry, skipped = registry or {}, dict(skipped or {})
     all_seasons = sorted({r["year"] for r in races})
-    seasons = [s for s in (seasons or all_seasons) if s in all_seasons]
-    if len(all_seasons) < 2 or not seasons:
-        raise ValueError("backtest needs at least two stored seasons")
+    scorable = all_seasons[MIN_TRAIN_SEASONS:]
+    seasons = [s for s in (seasons or scorable) if s in scorable]
+    if len(all_seasons) <= MIN_TRAIN_SEASONS or not seasons:
+        raise ValueError(f"rolling backtest needs more than {MIN_TRAIN_SEASONS} stored seasons and a season after them to score")
     names = [BASELINE, *registry]
     acc = {n: {} for n in names}  # model -> (scope, target) -> {season: (p, y)}
-    chosen, cell_skips = {}, []
+    chosen, cell_skips, cache = {}, [], {}
     for s in seasons:
-        m, preds, sk, _ = run_fold(races, s, registry, grid)
+        m, preds, sk, _ = run_fold(races, s, registry, grid, cache)
         chosen[str(s)] = m
         cell_skips += sk
         for n in names:
@@ -195,14 +201,15 @@ def run_backtest(races, registry=None, skipped=None, seasons=None, grid=GRID) ->
     return {"seasons": seasons, "models": names, "skipped_models": skipped, "prior_strength": chosen, "prior_grid": list(grid),
             "cells_skipped": cell_skips, "results": results,
             "sc_rate_by_circuit": {c: {k: (round(v, 3) if isinstance(v, float) else v) for k, v in r.items()} for c, r in sorted(rates.items())},
-            "canada_check": canada_check(rates), "races": len(races), "dropped_features": list(DROP_FEATURES)}
+            "canada_check": canada_check(rates), "races": len(races), "dropped_features": list(DROP_FEATURES),
+            "design": "rolling_origin", "min_train_seasons": MIN_TRAIN_SEASONS, "feature_version": F.FEATURE_VERSION}
 
 
 def write_report(report, out_dir) -> dict:
     """JSON (everything) and CSV (one row per model, scope, target, season; season 'all' = pooled) under out_dir."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    stem = f"loso_{report['seasons'][0]}-{report['seasons'][-1]}"
+    stem = f"rolling_{report['seasons'][0]}-{report['seasons'][-1]}"
     jp, cp = out / f"{stem}.json", out / f"{stem}.csv"
     jp.write_text(json.dumps(report, indent=2), encoding="utf-8")
     with cp.open("w", newline="", encoding="utf-8") as fh:
@@ -222,6 +229,6 @@ def save_run(report) -> int:
 
     cal = {n: {k: {"bins": v["overall"]["bins"], "ece": v["overall"]["ece"]} for k, v in cells.items()} for n, cells in report["results"].items()}
     run, _ = ModelRun.objects.update_or_create(
-        model="backtest", size="", race_key=f"loso-{report['seasons'][0]}-{report['seasons'][-1]}",
+        model="backtest", size="", race_key=f"rolling-{report['seasons'][0]}-{report['seasons'][-1]}",
         defaults={"context_rows": report["races"], "git_sha": _git_sha(), "metrics": report, "calibration": cal})
     return run.id
