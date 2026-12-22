@@ -62,7 +62,7 @@ def visitor_id(request) -> tuple[str, str]:
         ip, source = request.META["HTTP_X_REAL_IP"].strip(), "x-real-ip"
     else:
         ip, source = request.META.get("REMOTE_ADDR", "unknown"), "remote_addr"
-    logger.debug("assistant.visitor source=%s signed_header=%s", source, bool(request.headers.get("X-Visitor-Ip")))
+    logger.info("assistant.visitor source=%s signed_header=%s", source, bool(request.headers.get("X-Visitor-Ip")))
     return hashlib.sha256(ip.encode()).hexdigest()[:16], source
 
 

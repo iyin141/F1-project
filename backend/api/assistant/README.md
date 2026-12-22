@@ -12,17 +12,25 @@ corpus (FIA PDFs, local only) --fetch_corpus--> DocumentSource rows + original P
         --> bge-small-en-v1.5 embeddings (fastembed, ONNX, 384-d) --> DocChunk rows in Postgres:
             text, vector(384) + HNSW, tsvector + GIN, page, section, article, source FK
 
-POST /api/assistant/ask  {question, year?, round?}          (web process: validates, enqueues, streams)
+POST /api/assistant/ask  {question, year?, round?}          (web process: gates, cache, enqueue, stream)
+        -> gates (gates.py): off-topic reply, per-visitor limit (signed X-Visitor-Ip), answer cache replay,
+           busy reply past STEWARDS_MAX_INFLIGHT, daily budget / broken login -> degraded mode
         -> Celery task api.assistant.tasks.ask_question on the `rag` queue
-           LangGraph:  plan -> tools -> plan ... -> answer      (at most 4 tool rounds)
-             planner  = `claude -p` (Haiku, --effort low, JSON schema): which tools to call, or answer
-             tools    = in-process services: search_documents, similar_past_decisions, get_incidents,
-                        get_track_status, get_chaos
-             answer   = `claude -p` (Sonnet), streamed (stream-json), only from the numbered evidence items
+           router (router.py, no model): intent article | race | precedent | rules | off_topic, article numbers,
+                    year (request > question > STEWARDS_CURRENT_YEAR)
+           tools    = fixed calls per intent: get_article (exact, falls back across years), search_documents,
+                      similar_past_decisions, get_incidents (+ get_track_status, get_chaos for the planner)
+           answer   = ONE `claude -p` (Sonnet), streamed; first line STATUS: answered|partial|false_premise|not_found
+                      is buffered and stripped; citations built in Python (article named by the citing sentence,
+                      verbatim best-matching extract)
+           (STEWARDS_AGENT_MODE=planner restores the old LangGraph plan -> tools loop)
         -> events appended to a Redis list -> text/event-stream
-           status (queued, solving, searching, composing) | token | citations | done | error
+           status (queued, solving, searching, composing) | sources | token | citations | done | error
 GET  /api/assistant/ask/<task_key>/events                   replay / resume (Last-Event-ID or ?from=)
+GET  /api/assistant/health                                  Claude login state, budget, in-flight, corpus version
 ```
+
+The Dec 22, 2026 rebuild (council verdict, design, build steps and VM runbook) is documented in `docs/stewards/`.
 
 - **Retrieval** (`retrieval.py`): Postgres full-text (`ts_rank`, OR-joined terms) top 50 + pgvector cosine top 50,
   merged with reciprocal rank fusion (k = 60), optional filters (year, doc type, race), optional cross-encoder rerank.
