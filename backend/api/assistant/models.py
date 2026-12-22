@@ -56,7 +56,29 @@ class DocChunk(models.Model):
     section = models.CharField(max_length=300, blank=True, default="")
     article = models.CharField(max_length=40, blank=True, default="", help_text="e.g. '33.4'")
     token_estimate = models.PositiveIntegerField(default=0)
+    is_changelog = models.BooleanField(default=False, db_index=True,
+                                       help_text="summary-of-changes page: article numbers here are references, not rule text")
 
     class Meta:
         ordering = ["source_id", "chunk_index"]
         constraints = [models.UniqueConstraint(fields=["source", "chunk_index"], name="uniq_chunk_per_source")]
+
+
+class ChunkArticle(models.Model):
+    """Every article number a chunk contains, with its character offsets in `DocChunk.text` (see articles.py).
+    Plain indexed columns on purpose: exact lookup works the same on SQLite (tests) and Postgres (production).
+    `year` and `doc_type` are copied from the source so a lookup needs no join to filter."""
+
+    chunk = models.ForeignKey(DocChunk, on_delete=models.CASCADE, related_name="article_spans")
+    number = models.CharField(max_length=40, db_index=True, help_text="normalised, e.g. '33.4' or 'B1.9.5'")
+    year = models.PositiveSmallIntegerField(db_index=True)
+    doc_type = models.CharField(max_length=24)
+    start = models.PositiveIntegerField()
+    end = models.PositiveIntegerField()
+
+    class Meta:
+        ordering = ["chunk_id", "start"]
+        indexes = [models.Index(fields=["number", "year"], name="assistant_chunkart_num_year")]
+
+    def __str__(self):
+        return f"{self.number} ({self.year}) in chunk {self.chunk_id}"

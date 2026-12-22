@@ -6,15 +6,21 @@ Python turns them into citations (document, page, article, source URL), so the m
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from jsonschema import Draft202012Validator
 
+from .articles import articles_in_text, normalise_article
+
 EXTRACT_CAP = 300
 DATA_CHARS = 3000      # cap on a data tool's JSON handed to the model
 MIN_YEAR, MAX_YEAR = 2018, 2030
+CURRENT_YEAR = int(os.environ.get("STEWARDS_CURRENT_YEAR", "2026"))  # "the rules" means these unless a year is named
+ARTICLE_CHARS = 4000   # cap on one source's text for an article lookup
+MAX_ARTICLE_SOURCES = 3
 
 
 _YEAR_IN_TEXT = re.compile(r"(?<![0-9A-Za-z])(20[123][0-9])(?![0-9A-Za-z])")
@@ -47,6 +53,7 @@ class Evidence:
     year: int | None = None
     race: str = ""
     doc_type: str = ""
+    articles: list = field(default_factory=list)   # every article number the text contains (articles.py)
     meta: dict = field(default_factory=dict)
 
     def citation(self) -> dict:
@@ -80,6 +87,14 @@ SPECS: dict[str, dict] = {
                                                       "year": _INT_YEAR, "doc_type": {"enum": DOC_TYPES}},
                    "required": ["query"], "additionalProperties": False},
     },
+    "get_article": {
+        "description": "Exact text of one regulation article by its number (e.g. 33.4, B1.9.5, C4.1). Uses the requested "
+                       "year, else the latest year that has that number, and says which year it used.",
+        "schema": {"type": "object", "properties": {"number": {"type": "string", "minLength": 1, "maxLength": 20,
+                                                              "pattern": "^[A-Za-z]{0,2}[0-9]{1,2}(\\.[0-9]{1,3}){0,3}$"},
+                                                   "year": _INT_YEAR},
+                   "required": ["number"], "additionalProperties": False},
+    },
     "get_incidents": {
         "description": "Race-control incident messages (investigations, penalties, collisions) of one race, from our database.",
         "schema": {"type": "object", "properties": {"y": _INT_YEAR, "r": _INT_ROUND}, "required": ["y", "r"], "additionalProperties": False},
@@ -109,6 +124,8 @@ def validate_call(name: str, args: Any, ctx: ToolContext) -> dict:
     if not isinstance(args, dict):
         raise ToolError("args must be an object")
     args = dict(args)
+    if name == "get_article" and isinstance(args.get("number"), str):
+        args["number"] = normalise_article(args["number"])
     if name in ("get_incidents", "get_track_status", "get_chaos"):
         args.setdefault("y", ctx.year)
         args.setdefault("r", ctx.round)
@@ -124,7 +141,35 @@ def _doc_evidence(hit, eid: str, tool: str) -> Evidence:
     return Evidence(id=eid, tool=tool, kind="document", label=(hit.source_title or hit.section or "FIA document"),
                     text=hit.text, extract=hit.extract[:EXTRACT_CAP], url=hit.source_url, title=hit.source_title,
                     page=hit.page, article=hit.article, section=hit.section, year=hit.year, race=hit.race,
-                    doc_type=hit.doc_type)
+                    doc_type=hit.doc_type, articles=[sp.number for sp in articles_in_text(hit.text)])
+
+
+def lookup_article(number: str, year: int | None = None) -> dict | None:
+    """Exact lookup on the article index (ORM only, so it runs on SQLite too). The article and its sub-articles
+    ("33.4" also returns 33.4.1, 33.4.2), from the requested year, else the current year, else the latest year that
+    has it. Summary-of-changes chunks are skipped. -> {"year_used", "fallback_from", "sources": [...]} or None."""
+    from django.db.models import Q
+
+    from .models import ChunkArticle
+
+    n = normalise_article(number)
+    qs = (ChunkArticle.objects.filter(Q(number=n) | Q(number__startswith=n + "."), chunk__is_changelog=False)
+          .select_related("chunk", "chunk__source"))
+    years = sorted(set(qs.values_list("year", flat=True)), reverse=True)
+    if not years:
+        return None
+    want = year or CURRENT_YEAR
+    use = want if want in years else years[0]
+    groups: dict[int, list] = {}
+    for row in qs.filter(year=use).order_by("chunk__source_id", "chunk__chunk_index", "start"):
+        groups.setdefault(row.chunk.source_id, []).append(row)
+    sources = []
+    for rows in list(groups.values())[:MAX_ARTICLE_SOURCES]:
+        src = rows[0].chunk.source
+        text = "\n".join(row.chunk.text[row.start:row.end].strip() for row in rows)[:ARTICLE_CHARS]
+        sources.append({"source": src, "page": rows[0].chunk.page, "section": rows[0].chunk.section, "text": text,
+                        "numbers": [row.number for row in rows]})
+    return {"number": n, "year_used": use, "fallback_from": None if use == want else want, "sources": sources}
 
 
 def _compact(payload: Any) -> str:
@@ -151,6 +196,23 @@ def run_tool(name: str, args: dict, ctx: ToolContext, next_id: Callable[[], str]
         hits = ctx.do_retrieve(args["query"], year=args.get("year") or ctx.year, doc_type=args.get("doc_type"),
                                top_k=8, pool=20)
         return _ranked([_doc_evidence(h, next_id(), name) for h in hits])
+    if name == "get_article":
+        found = lookup_article(args["number"], args.get("year") or ctx.year)
+        if not found:
+            return []
+        out = []
+        for s in found["sources"]:
+            src = s["source"]
+            note = (f" (not in the {found['fallback_from']} rules; this is the {found['year_used']} text)"
+                    if found["fallback_from"] else "")
+            text = s["text"]
+            out.append(Evidence(id=next_id(), tool=name, kind="document",
+                                label=f"{src.title or 'FIA regulations'}, Article {found['number']}{note}",
+                                text=text, extract=text[:EXTRACT_CAP], url=src.url, title=src.title, page=s["page"],
+                                article=found["number"], section=s["section"], year=found["year_used"], race=src.race,
+                                doc_type=src.doc_type, articles=s["numbers"],
+                                meta={"rank": 0, "year_used": found["year_used"], "fallback_from": found["fallback_from"]}))
+        return out
     if name == "similar_past_decisions":
         hits = ctx.do_retrieve(args["offence"], doc_type="stewards_decision", top_k=int(args.get("n", 5)), pool=20)
         return _ranked([_doc_evidence(h, next_id(), name) for h in hits])
