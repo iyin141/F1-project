@@ -22,6 +22,8 @@ from .articles import normalise_article
 from .tools import CURRENT_YEAR, infer_year
 
 MAX_ARTICLES = 3
+OFF_TOPIC_TEXT = ("I only answer questions about the FIA Formula 1 regulations and stewards' decisions, from those "
+                  "documents. Try asking about a penalty, a rule or a decision.")
 
 _LETTER_ARTICLE = re.compile(r"(?<![A-Za-z0-9.])([A-F]\d{1,2}(?:\.\d{1,3}){1,3})(?![0-9])")
 _NAMED_ARTICLE = re.compile(r"\b(?:article|art\.|appendix)\s*([A-F]?\d{1,2}(?:\.\d{1,3}){0,3})(?![0-9])", re.I)

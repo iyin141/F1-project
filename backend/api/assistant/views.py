@@ -4,6 +4,7 @@ Auth, permission and throttle classes are the project defaults (APIKeyAuthentica
 APIKeyThrottle), the same as every analysis view. The throttle cost comes from `request.endpoint_type`; it is set in
 `initial()` BEFORE the throttle runs (views that set it inside get() only affect the response, not the cost).
 """
+import logging
 import re
 import uuid
 
@@ -13,8 +14,12 @@ from rest_framework.negotiation import DefaultContentNegotiation
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import sse
+from . import cache as answer_cache
+from . import gates, sse
+from .router import OFF_TOPIC_TEXT, route
 from .tasks import ask_question
+
+logger = logging.getLogger(__name__)
 
 
 class IgnoreClientContentNegotiation(DefaultContentNegotiation):
@@ -50,8 +55,10 @@ class AskAPIView(APIView):
         description=(
             "Answers from FIA regulations, stewards' decisions and our race data only, with citations (document, page, "
             "article, FIA source URL, a quote of at most 300 characters). The answer is produced on the `rag` worker and "
-            "streamed as Server-Sent Events: `status` (phase: queued, solving, searching, composing), `token` (text), "
-            "`citations`, then `done` (or `error`). With no evidence the answer is \"Evidence not found.\""
+            "streamed as Server-Sent Events: `status` (phase: queued, solving, searching, composing), `sources` (the "
+            "passages being read), `token` (text), `citations`, then `done` (or `error`). `done.status` is answered, "
+            "partial, false_premise, not_found, off_topic or degraded (passages only, no written answer). With no "
+            "evidence the answer is \"Evidence not found.\" Error codes include visitor_limit and busy."
         ),
         request=AskSerializer,
         responses={200: OpenApiResponse(description="text/event-stream"), 400: OpenApiResponse(description="Invalid body")},
@@ -61,11 +68,62 @@ class AskAPIView(APIView):
         if not ser.is_valid():
             return Response({"error": ser.errors}, status=400)
         d = ser.validated_data
+        question, year, rnd = d["question"], d.get("year"), d.get("round")
         task_key = f"ask-{uuid.uuid4().hex}"
         bus = sse.get_bus()
-        bus.publish(task_key, {"type": "status", "phase": "queued", "message": "Queued", "task_key": task_key})
-        ask_question.delay(task_key, d["question"], d.get("year"), d.get("round"))
+        queued = {"type": "status", "phase": "queued", "message": "Queued", "task_key": task_key}
+
+        def reply(events):  # answered here, without a worker slot or a model call
+            for ev in [queued, *events]:
+                bus.publish(task_key, ev)
+            return sse.sse_response(task_key, bus)
+
+        if route(question, year, rnd).intent == "off_topic":
+            return reply(off_topic_events())
+        vid, source = gates.visitor_id(request)
+        if not gates.visitor_allowed(vid):
+            logger.info("assistant.visitor_limit source=%s", source)
+            return reply([{"type": "error", "code": "visitor_limit",
+                           "message": "You have asked a lot of questions in a short time. Wait a minute, then try again."}])
+        key = answer_cache.answer_key(question, year, rnd)
+        cached = answer_cache.get_cached(key)
+        if cached:
+            return reply([{**e, "cached": True} if e.get("type") == "done" else e for e in cached])
+        if not gates.inflight_enter():
+            return reply([{"type": "error", "code": "busy",
+                           "message": "The assistant is answering other questions right now. Try again in a minute."}])
+        degraded = not gates.budget_take() or gates.claude_down()
+        bus.publish(task_key, queued)
+        try:
+            ask_question.delay(task_key, question, year, rnd, degraded=degraded, cache_key=key)
+        except Exception:
+            gates.inflight_exit()
+            raise
         return sse.sse_response(task_key, bus)
+
+
+def off_topic_events() -> list[dict]:
+    done = {"type": "done", "answer": OFF_TOPIC_TEXT, "status": "off_topic", "not_found": False, "grounded": True,
+            "citations": 0, "invalid_citations": [], "long_quotes": 0, "rounds": 0, "tools_used": [], "evidence_items": 0,
+            "intent": "off_topic", "year_used": None, "years_cited": [], "degraded": False, "cost_usd": 0.0}
+    return [{"type": "token", "text": OFF_TOPIC_TEXT}, {"type": "citations", "citations": []}, done]
+
+
+class AssistantHealthAPIView(APIView):
+    """GET /api/assistant/health: the last recorded state of the Claude login, today's question budget, questions in
+    flight and the corpus version. Reads the cache only: it never starts the CLI (the worker records every answer's
+    outcome, and the `probe_claude` beat task checks every two hours)."""
+
+    @extend_schema(operation_id="assistant_health", summary="Stewards assistant health",
+                   responses={200: OpenApiResponse(description="JSON")})
+    def get(self, request):
+        return Response({
+            "claude": gates.health(),
+            "budget": {"used_today": gates.budget_used(), "daily_limit": gates.daily_limit()},
+            "inflight": gates.inflight(), "max_inflight": gates.max_inflight(),
+            "corpus_version": answer_cache.corpus_version(),
+            "degraded": gates.claude_down() or gates.budget_used() >= gates.daily_limit(),
+        })
 
 
 TASK_KEY = re.compile(r"^ask-[0-9a-f]{32}$")

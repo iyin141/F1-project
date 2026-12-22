@@ -26,6 +26,7 @@ from langgraph.graph import END, StateGraph
 
 from .llm import AuthExpired, BadOutput, ClaudeError, RateLimited, make_planner_runnable
 from .articles import contains_article, normalise_article
+from .router import OFF_TOPIC_TEXT
 from .tools import SPECS, TOOL_NAMES, EXTRACT_CAP, Evidence, ToolContext, ToolError, infer_year, run_tool, validate_call
 
 logger = logging.getLogger(__name__)
@@ -36,8 +37,6 @@ MAX_ANSWER_EVIDENCE = 10  # the answer model reads at most this many items (cost
 NOT_FOUND_TEXT = "Evidence not found."
 AGENT_MODE = os.environ.get("STEWARDS_AGENT_MODE", "router")   # router (default, 1 model call) | planner (old loop)
 STATUSES = ("answered", "partial", "false_premise", "not_found")
-OFF_TOPIC_TEXT = ("I only answer questions about the FIA Formula 1 regulations and stewards' decisions, from those "
-                  "documents. Try asking about a penalty, a rule or a decision.")
 DEGRADED_TEXT = ("The written answer is paused right now, so here are the passages that match your question. "
                  "Open a source to read it.")
 DEGRADED_SOURCES = 5

@@ -29,7 +29,10 @@ def client():
 
 
 @pytest.fixture
-def wired(monkeypatch):
+def wired(monkeypatch, db):
+    from django.core.cache import cache
+
+    cache.clear()  # visitor counters, the answer cache and the in-flight counter start empty in every test
     bus = sse.MemoryEventBus()
     sse.set_bus(bus)
     runner = FakeRunner(

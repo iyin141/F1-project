@@ -62,4 +62,10 @@ app.conf.beat_schedule = {
         "task": "api.chaos.tasks.refresh_chaos",
         "schedule": crontab(minute=0, hour=6, day_of_week="wed"),
     },
+    # v2 Stewards: one tiny Haiku call every 2 hours checks the Claude login/quota for /api/assistant/health and
+    # degraded mode (every answer also records its own outcome, so this only matters when nobody is asking).
+    "stewards-probe-claude": {
+        "task": "api.assistant.tasks.probe_claude",
+        "schedule": 7200,
+    },
 }

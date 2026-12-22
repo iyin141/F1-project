@@ -209,3 +209,31 @@ def test_best_extract_always_substring():
     text = "word " * 200 + "special rule about tyres here." + " filler" * 100
     x = best_extract(text, "tyres rule")
     assert "tyres" in x and x in " ".join(text.split()) and len(x) <= 300
+
+
+# ---------- regression set ----------
+
+from api.assistant import regression  # noqa: E402
+
+
+@pytest.mark.parametrize("case", regression.load_cases(), ids=lambda c: c["id"])
+def test_regression_routing(case):
+    r = router.route(case["question"], case.get("year"), case.get("round"))
+    assert r.intent == case["expect"]["intent"]
+
+
+def test_examples_exist_and_route_without_failing_intents():
+    ex = regression.example_cases()
+    assert len(ex) == 3 and all(c["expect"]["status"] == ["answered"] or "answered" in c["expect"]["status"] for c in ex)
+
+
+def test_score_case_on_a_recorded_result():
+    case = {"id": "R04", "expect": {"intent": "rules", "status": ["answered"], "article": "C4", "year": 2026}}
+    good = regression.score_case(case, {"status": "answered", "intent": "rules"},
+                                 [{"article": "C4.1", "year": 2026, "kind": "document"}], 6.2)
+    assert good["ok"] and good["checks"] == {"status": True, "intent": True, "article": True, "year": True}
+    bad = regression.score_case(case, {"status": "answered", "intent": "rules"}, [{"article": "54.3", "year": 2024}])
+    assert not bad["ok"] and bad["checks"]["article"] is False and bad["checks"]["year"] is False
+    fb = regression.score_case({"id": "R02", "expect": {"status": ["answered"], "year_in": [2025]}},
+                               {"status": "answered"}, [{"article": "33.4", "year": 2025}])
+    assert fb["ok"]
