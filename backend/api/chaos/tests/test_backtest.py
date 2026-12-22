@@ -1,4 +1,4 @@
-"""Phase 2d: leave-one-season-out backtest on synthetic multi-season data (no network, no optional deps)."""
+"""Rolling-origin backtest on synthetic multi-season data (no network, no optional deps). v1 was leave-one-season-out."""
 import copy
 import io
 import json
@@ -105,23 +105,31 @@ def test_tuned_prior_and_training_rows_ignore_held_out_labels():
     m1, t1, _ = BT.tune_prior(races, 2021)
     m2, t2, _ = BT.tune_prior(relabel(races, 2021), 2021)
     assert m1 == m2
-    tr = lambda t: t["race"][t["race"]["id_year"] != 2021].reset_index(drop=True)  # noqa: E731
+    tr = lambda t: t["race"][t["race"]["id_year"] < 2021].reset_index(drop=True)  # noqa: E731
     pd.testing.assert_frame_equal(tr(t1)[feature_cols(t1["race"])], tr(t2)[feature_cols(t2["race"])])
     # it does depend on the other seasons
     m3, _, _ = BT.tune_prior(relabel(races, 2020), 2021)
     assert m3 in BT.GRID
 
 
-def test_models_train_on_every_other_season_and_test_on_the_held_one():
+def test_models_train_on_earlier_seasons_only_and_test_on_the_held_one():
     races = synth_races()
     m, preds, skipped, _ = BT.run_fold(races, 2022, {"fake": RateModel})
-    n_seasons = 3  # 2020, 2021, 2023 train
+    n_seasons = 2  # 2020 and 2021 train; 2023 (a LATER season) never does
     assert set(RateModel.seen) == {4 * n_seasons, 4 * 4 * n_seasons, 4 * 6 * n_seasons} or all(
         n in (4 * n_seasons, 4 * 4 * n_seasons, 4 * 6 * n_seasons) for n in RateModel.seen)  # race / driver / window rows
     for (scope, tg), (p, y) in preds["fake"].items():
         base_p, base_y = preds[BT.BASELINE][(scope, tg)]
         assert len(p) == len(y) == len(base_p) and (y == base_y).all()  # identical held-out rows for every model
     assert len(preds["fake"][("race", "sc_vsc_red")][0]) == 4  # one held-out season = 4 races
+
+
+def test_a_later_season_never_changes_an_earlier_fold():
+    races = synth_races()
+    _, a, _, _ = BT.run_fold(races, 2021, {"fake": RateModel})
+    _, b, _, _ = BT.run_fold(relabel(relabel(races, 2022), 2023), 2021, {"fake": RateModel})
+    for key in a["fake"]:
+        assert np.allclose(a["fake"][key][0], b["fake"][key][0]) and np.allclose(a[BT.BASELINE][key][0], b[BT.BASELINE][key][0])
 
 
 def test_single_class_training_cell_is_skipped_for_every_model():
@@ -137,18 +145,19 @@ def test_single_class_training_cell_is_skipped_for_every_model():
 def test_run_backtest_and_report_written(tmp_path):
     races = synth_races()
     rep = BT.run_backtest(races, {"fake": RateModel})
-    assert rep["seasons"] == [2020, 2021, 2022, 2023] and rep["models"] == [BT.BASELINE, "fake"]
-    assert set(rep["prior_strength"]) == {"2020", "2021", "2022", "2023"} and all(m in BT.GRID for m in rep["prior_strength"].values())
+    assert rep["seasons"] == [2022, 2023] and rep["models"] == [BT.BASELINE, "fake"]  # two seasons of burn-in
+    assert rep["design"] == "rolling_origin"
+    assert set(rep["prior_strength"]) == {"2022", "2023"} and all(m in BT.GRID for m in rep["prior_strength"].values())
     cell = rep["results"]["fake"]["race|sc_vsc_red"]
-    assert set(cell["per_season"]) == {"2020", "2021", "2022", "2023"} and cell["overall"]["n"] == 16
+    assert set(cell["per_season"]) == {"2022", "2023"} and cell["overall"]["n"] == 8
     assert 0 <= cell["overall"]["brier"] <= 1 and "bins" in cell["overall"] and "ece" in cell["overall"]
-    assert {"brier", "log_loss", "auc", "n", "base_rate"} <= set(cell["per_season"]["2021"])
+    assert {"brier", "log_loss", "auc", "n", "base_rate"} <= set(cell["per_season"]["2022"])
     paths = BT.write_report(rep, tmp_path / "bt")
     data = json.loads(open(paths["json"], encoding="utf-8").read())
     assert data["prior_strength"] == rep["prior_strength"]
     df = pd.read_csv(paths["csv"])
     assert {"model", "scope", "target", "season", "brier", "log_loss", "auc", "ece"} <= set(df.columns)
-    assert set(df["season"].astype(str)) == {"all", "2020", "2021", "2022", "2023"}
+    assert set(df["season"].astype(str)) == {"all", "2022", "2023"}
     assert len(df) == sum(len(c["per_season"]) + 1 for m in rep["results"].values() for c in m.values())
 
 
@@ -157,7 +166,7 @@ def test_save_run_stores_metrics_and_reliability():
     rep = BT.run_backtest(synth_races(), {})
     rid = BT.save_run(rep)
     run = ModelRun.objects.get(id=rid)
-    assert run.model == "backtest" and run.race_key == "loso-2020-2023"
+    assert run.model == "backtest" and run.race_key == "rolling-2022-2023"
     assert run.metrics["results"][BT.BASELINE] and run.calibration[BT.BASELINE]["race|sc_vsc_red"]["bins"]
     assert BT.save_run(rep) == rid and ModelRun.objects.filter(model="backtest").count() == 1
 
@@ -235,7 +244,7 @@ def test_command_end_to_end_baseline_only_and_skips(tmp_path, monkeypatch):
     text = out.getvalue()
     assert "SKIPPED lightgbm" in text and "SKIPPED kumo" in text and "beta_binomial: mean Brier" in text and "Canada SC rate" in text
     files = sorted(p.name for p in (tmp_path / "backtest").iterdir())
-    assert files == ["loso_2020-2023.csv", "loso_2020-2023.json"]
+    assert files == ["rolling_2022-2023.csv", "rolling_2022-2023.json"]
     assert ModelRun.objects.filter(model="backtest").exists()
 
 

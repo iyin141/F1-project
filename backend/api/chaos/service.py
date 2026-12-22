@@ -1,5 +1,11 @@
 """Payload builders for the chaos endpoints (no HTTP here). All numbers come from stored ModelRuns / ChaosPredictions
-and stored labels; nothing is computed live except cheap comparisons against the history."""
+and stored labels; nothing is computed live except cheap comparisons against the history.
+
+payload_version 2 (2026-12-22 rebuild): every race payload says when its forecast was made (`forecast.stage`) and
+carries a `chaos_point` block from the race simulator. `chaos_index` keeps its v1 meaning (expected disruptive events)
+so existing clients keep working; Chaos Point is the new headline, in positions, with a percentile and a `validated`
+flag that is false until the rolling backtest shows chaos-on beating chaos-off."""
+import os
 from types import SimpleNamespace
 
 from scipy.stats import beta as beta_dist
@@ -12,7 +18,16 @@ from .models import CircuitProfile, ChaosPrediction, ModelRun
 WINDOW = 5
 AUTO, KUMO_CAL, KUMO_RAW, BASELINE = "auto", "kumo_calibrated", "kumo", "baseline"
 MODEL_CHOICES = {AUTO: None, KUMO_CAL: "kumo_tabular_calibrated", KUMO_RAW: "kumo_tabular", BASELINE: "beta_binomial"}
-AUTO_ORDER = ("kumo_tabular_calibrated", "beta_binomial")  # raw Kumo is only served when asked for explicitly
+PAYLOAD_VERSION = 2
+SIM_MODEL, ROLLING_MODEL = "chaos_sim", "chaos_rolling"
+
+
+def auto_order() -> tuple:
+    """Kumo is no longer served by default (its backtest was not the served model, and it never calibrated).
+    CHAOS_SERVE_KUMO=1 restores v1's order as a rollback switch. Raw Kumo is only ever served when asked for."""
+    if os.environ.get("CHAOS_SERVE_KUMO", "").strip().lower() in ("1", "true", "yes", "on"):
+        return ("kumo_tabular_calibrated", "beta_binomial")
+    return ("beta_binomial",)
 INDEX_TARGETS = ("sc_vsc_red", "dnf_mechanical", "dnf_incident")  # "disruptive": slow and unlucky stops are shown, not summed
 LABELS = {"sc_vsc_red": "Safety car, VSC or red flag", "dnf_mechanical": "Mechanical retirement",
           "dnf_incident": "Accident or collision retirement", "slow_stop": "Slow pit stop", "unlucky_stop": "Unlucky pit stop (stop then SC/VSC)"}
@@ -69,7 +84,7 @@ def select_run(year, rnd, choice=AUTO):
     if choice != AUTO:
         run = ModelRun.objects.filter(model=MODEL_CHOICES[choice], race_key=key).first()
         return (run, model_block(run, forced=True)) if run else (None, None)
-    for m in AUTO_ORDER:
+    for m in auto_order():
         run = ModelRun.objects.filter(model=m, race_key=key).first()
         if run:
             return run, model_block(run, forced=False)
@@ -79,17 +94,18 @@ def select_run(year, rnd, choice=AUTO):
 def model_block(run, forced) -> dict:
     cal = run.metrics.get("calibrated")
     if run.model == "kumo_tabular_calibrated":
-        calibration = "isotonic" if cal else "identity (too little backtest history: raw Kumo probabilities)"
+        calibration = "logistic" if cal else "identity (too little backtest history: raw Kumo probabilities)"
     elif run.model == "kumo_tabular":
         calibration = "none (raw Kumo probabilities)"
     else:
         calibration = "none (Beta-Binomial posterior)"
-    fallback = (not forced) and run.model == "beta_binomial"
+    fallback = (not forced) and run.model == "beta_binomial" and "kumo_tabular_calibrated" in auto_order()
     return {"model": run.model, "size": run.size, "run_id": run.id, "race_key": run.race_key, "context_rows": run.context_rows,
             "calibration": calibration, "calibrated": bool(cal) and run.model == "kumo_tabular_calibrated",
             "is_fallback": fallback,
             "fallback_reason": "no calibrated Kumo run exists for this race (Kumo disabled or not run yet); baseline served" if fallback else None,
-            "selected_by": "request" if forced else "default order: calibrated Kumo, then baseline",
+            "selected_by": "request" if forced else ("default order: calibrated Kumo, then baseline" if len(auto_order()) > 1
+                                                     else "default: Beta-Binomial baseline (Kumo only when asked for)"),
             "interval": run.metrics.get("interval", "beta_posterior_p10_p90"), "updated": run.created_at.isoformat()}
 
 
@@ -149,13 +165,75 @@ def _factors(year, rnd, race_preds, top=5) -> list[dict]:
     return sorted(out, key=lambda f: -abs(f["difference"]))[:top]
 
 
+# ---- simulator (v2) ---------------------------------------------------------------------------------------------------
+
+def sim_run(year, rnd):
+    """The forecast to show: the frozen post-qualifying one if it exists (what was really predicted), else the
+    post-race hindcast."""
+    key = f"{year}-{rnd:02d}"
+    for stage in ("post_qualifying", "post_race"):
+        run = ModelRun.objects.filter(model=SIM_MODEL, size=stage, race_key=key).first()
+        if run:
+            return run
+    return None
+
+
+def _latest_rolling():
+    return ModelRun.objects.filter(model=ROLLING_MODEL).order_by("-created_at", "-id").first()
+
+
+def _percentile(value, exclude_key) -> dict:
+    """Share of other races' Chaos Points below this one (one value per race, post-qualifying preferred)."""
+    best = {}
+    for key, stage, m in ModelRun.objects.filter(model=SIM_MODEL).exclude(race_key=exclude_key).values_list("race_key", "size", "metrics"):
+        cp = ((m or {}).get("chaos_point") or {}).get("value")
+        if cp is not None and (key not in best or stage == "post_qualifying"):
+            best[key] = cp
+    vals = list(best.values())
+    if len(vals) < 10:
+        return {"percentile": None, "of_races": len(vals), "note": "needs at least 10 other forecast races"}
+    return {"percentile": round(100 * sum(v < value for v in vals) / len(vals)), "of_races": len(vals),
+            "note": f"more chaotic than this share of {len(vals)} forecast races"}
+
+
+def forecast_block(target) -> dict:
+    if target is None:
+        return {"stage": None, "grid_source": None, "entry_source": None}
+    notes = {"pre_qualifying": "made before qualifying: no grid yet, so finishing positions and Chaos Point wait for it",
+             "post_qualifying": "made after qualifying from the qualifying order (grid penalties are not applied)",
+             "post_race": "the race has been run"}
+    return {"stage": target.get("stage"), "grid_source": target.get("grid_source"),
+            "entry_source": target.get("entry_source"), "note": notes.get(target.get("stage"), "")}
+
+
+def chaos_point_block(year, rnd, target) -> dict:
+    run = sim_run(year, rnd)
+    roll = _latest_rolling()
+    rm = (roll.metrics or {}) if roll else {}
+    validation = {"validated": bool(rm.get("validated")), "verdict": rm.get("verdict") or "not evaluated yet (manage.py chaos_rolling)",
+                  "evaluated_races": rm.get("races"), "run_id": roll.id if roll else None}
+    if run is None:
+        status = "awaiting_grid" if target and target.get("stage") == "pre_qualifying" else "not_run"
+        return {"status": status, "value": None, "validation": validation}
+    m = run.metrics or {}
+    cp = m.get("chaos_point") or {}
+    return {"status": "ok", "stage": run.size, "made_at": run.created_at.isoformat(), "run_id": run.id,
+            "value": cp.get("value"), "p10": cp.get("p10"), "p90": cp.get("p90"), "unit": cp.get("unit"),
+            "spread_on": cp.get("spread_on"), "spread_off": cp.get("spread_off"),
+            **_percentile(cp.get("value", 0.0), run.race_key), "race": m.get("race", {}), "realised": m.get("realised"),
+            "validation": validation,
+            "label": "Extra spread in the finishing order that safety cars, crashes and failures add beyond pace. "
+                     "Shown as a forecast only; read `validation` before treating it as proven."}
+
+
 def race_payload(year, rnd, run, block) -> dict:
     preds = predictions(run)
     race = preds.get("race", {}).get("", {})
     exp = _expected(preds)
     idx = [t for t in INDEX_TARGETS if t in exp]
     _, target = H.target_race(year, rnd)
-    return {"meta": _meta(year, rnd, target), "model": block, "targets": race,
+    return {"payload_version": PAYLOAD_VERSION, "meta": _meta(year, rnd, target), "forecast": forecast_block(target),
+            "chaos_point": chaos_point_block(year, rnd, target), "model": block, "targets": race,
             "chaos_index": round(sum(exp[t]["value"] for t in idx), 4),
             "chaos_index_band": {"p10": round(sum(exp[t]["p10"] for t in idx), 4), "p90": round(sum(exp[t]["p90"] for t in idx), 4),
                                  "note": "sums of per-entity p10/p90: a wide, conservative band, not a joint interval"},
@@ -167,9 +245,13 @@ def drivers_payload(year, rnd, run, block) -> dict:
     preds = predictions(run)
     _, target = H.target_race(year, rnd)
     teams = {c: d["team"] for c, d in (target["drivers"].items() if target else [])}
-    rows = [{"driver": c, "team": teams.get(c, ""), "targets": t} for c, t in preds.get("driver", {}).items()]
+    sim = sim_run(year, rnd)
+    pos = ((sim.metrics or {}).get("drivers") or {}) if sim else {}
+    rows = [{"driver": c, "team": teams.get(c, ""), "targets": t, "position": pos.get(c)} for c, t in preds.get("driver", {}).items()]
     risk = lambda r: -(r["targets"].get("dnf_mechanical", {"probability": 0})["probability"] + r["targets"].get("dnf_incident", {"probability": 0})["probability"])  # noqa: E731
-    return {"meta": _meta(year, rnd, target), "model": block, "ranked_by": "combined retirement probability, highest first",
+    return {"payload_version": PAYLOAD_VERSION, "meta": _meta(year, rnd, target), "forecast": forecast_block(target),
+            "position_source": {"run_id": sim.id, "stage": sim.size} if sim else None,
+            "model": block, "ranked_by": "combined retirement probability, highest first",
             "note": "Unlucky stop is mostly luck and team strategy: a tendency with a wide interval, never a skill rating.",
             "drivers": sorted(rows, key=lambda r: (risk(r), r["driver"]))}
 
@@ -259,16 +341,18 @@ def driver_profile(code) -> dict:
     counts = H.Counts()
     for r in H.load_races():
         counts.update(r)
-    team = races[-1]["drivers"][code]["team"]
-    chain = H.drv_chain(code, team)
+    team, year = races[-1]["drivers"][code]["team"], races[-1]["year"]
     out = {}
     for t in H.DRIVER_TARGETS:
+        chain = H.drv_chain(code, team, t, year)
         p, a, b, _ = counts.rate("drv", t, chain)
-        k, n = counts.c.get(("drv", t, "d", code), (0, 0))
+        k, n = counts.c.get(("drv", t) + chain[-1], (0, 0))
         out[t] = {"label": LABELS[t], "tendency": round(p, 4), "p10": round(min(p, float(beta_dist.ppf(0.10, a, b))), 4),
-                  "p90": round(max(p, float(beta_dist.ppf(0.90, a, b))), 4), "races_with_event": k, "races": n}
+                  "p90": round(max(p, float(beta_dist.ppf(0.90, a, b))), 4), "races_with_event": k, "races": n,
+                  "level": "team" if chain[-1][0] == "team" else "driver"}
     return {"driver": code, "last_team": team, "seasons": sorted({r["year"] for r in races}), "races": len(races),
-            "label": "Tendencies, not skill ratings: shrunk toward the team and field average; read the interval, which is wide for few races.",
+            "label": "Tendencies, not skill ratings: shrunk toward the team and field average; read the interval, which is wide for few races. "
+                     "Mechanical retirements are the car's: that row is the team's record (level: team), shared by both drivers.",
             "tendencies": out}
 
 
@@ -287,7 +371,7 @@ def _run_row(run) -> dict:
 
 def model_page() -> dict:
     current = []
-    for m in ("kumo_tabular_calibrated", "kumo_tabular", "beta_binomial"):
+    for m in ("kumo_tabular_calibrated", "kumo_tabular", "beta_binomial", SIM_MODEL):
         run = ModelRun.objects.filter(model=m).order_by("-created_at", "-id").first()
         if run:
             current.append(_run_row(run))
@@ -299,5 +383,12 @@ def model_page() -> dict:
                     "prior_strength": m.get("prior_strength"), "canada_check": m.get("canada_check"), "races": m.get("races"),
                     "results": {mod: {cell: v["overall"] for cell, v in cells.items()} for mod, cells in (m.get("results") or {}).items()},
                     "per_season": {mod: {cell: v.get("per_season", {}) for cell, v in cells.items()} for mod, cells in (m.get("results") or {}).items()},
-                    "note": "overall = pooled leave-one-season-out predictions; bins are the 10-bin reliability table"}
-    return {"current_runs": current, "backtest": backtest}
+                    "note": "overall = pooled rolling-origin predictions (train on earlier seasons, score the next); bins are the 10-bin reliability table"}
+    roll = _latest_rolling()
+    simulator = None
+    if roll:
+        m = roll.metrics or {}
+        simulator = {"run_id": roll.id, "seasons": m.get("seasons"), "races": m.get("races"), "validated": m.get("validated"),
+                     "verdict": m.get("verdict"), "params": m.get("params"),
+                     **{k: m.get(k) for k in m if k.startswith("mean_") or k.endswith("_vs_off") or k.endswith("_vs_grid")}}
+    return {"current_runs": current, "backtest": backtest, "simulator": simulator}

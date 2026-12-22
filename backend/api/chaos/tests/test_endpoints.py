@@ -72,11 +72,13 @@ def ok(client, path):
 
 # ---- race ------------------------------------------------------------------------------------------------------------
 
-def test_race_happy_path_baseline_is_flagged_as_fallback(client, stored):
+def test_race_happy_path_serves_the_baseline_by_default(client, stored):
     d = ok(client, BASE)
     assert d["meta"] == {"year": Y, "round": R, "circuit": "monza", "circuit_type": "permanent"}
+    assert d["payload_version"] == 2 and d["forecast"]["stage"] == "post_race"
+    assert d["chaos_point"]["status"] == "not_run" and d["chaos_point"]["validation"]["validated"] is False
     m = d["model"]
-    assert m["model"] == "beta_binomial" and m["is_fallback"] is True and "no calibrated Kumo" in m["fallback_reason"]
+    assert m["model"] == "beta_binomial" and m["is_fallback"] is False and "Kumo only when asked" in m["selected_by"]
     assert set(d["targets"]) == {"sc_vsc_red", "dnf_mechanical", "dnf_incident", "slow_stop", "unlucky_stop"}
     assert all(0 <= t["p10"] <= t["probability"] <= t["p90"] <= 1 for t in d["targets"].values())
     assert d["chaos_index"] > 0 and d["index_targets"] == ["sc_vsc_red", "dnf_mechanical", "dnf_incident"]
@@ -85,7 +87,7 @@ def test_race_happy_path_baseline_is_flagged_as_fallback(client, stored):
 
 
 def test_chaos_index_is_the_sum_of_the_calibrated_per_target_expectations(client, with_kumo):
-    d = ok(client, BASE)
+    d = ok(client, BASE + "?model=kumo_calibrated")
     run = ModelRun.objects.get(model="kumo_tabular_calibrated")
     P = ChaosPrediction.objects.filter(model_run=run)
     s = lambda scope, t: sum(p.probability for p in P.filter(scope=scope, target=t))  # noqa: E731
@@ -107,7 +109,15 @@ def test_chaos_index_falls_back_to_race_probability_and_says_so(client, stored):
 
 # ---- model preference ---------------------------------------------------------------------------------------------------
 
-def test_prefers_calibrated_kumo_then_baseline_and_never_silently(client, with_kumo):
+def test_auto_serves_the_baseline_even_when_kumo_exists(client, with_kumo):
+    d = ok(client, BASE)
+    assert d["model"]["model"] == "beta_binomial" and d["model"]["is_fallback"] is False
+    assert ok(client, BASE + "?model=kumo_calibrated")["model"]["model"] == "kumo_tabular_calibrated"
+
+
+def test_rollback_switch_restores_the_v1_order(client, with_kumo, monkeypatch):
+    monkeypatch.setenv("CHAOS_SERVE_KUMO", "1")
+    caches["default"].clear()
     d = ok(client, BASE)
     assert d["model"]["model"] == "kumo_tabular_calibrated" and d["model"]["is_fallback"] is False
     assert d["model"]["calibration"].startswith("identity")  # no backtest history in this fixture: flagged, not hidden
@@ -116,7 +126,7 @@ def test_prefers_calibrated_kumo_then_baseline_and_never_silently(client, with_k
     assert ok(client, BASE + "?model=baseline")["model"]["model"] == "beta_binomial"
     assert ok(client, BASE + "?model=baseline")["model"]["is_fallback"] is False  # asked for, not a fallback
     assert ok(client, BASE + "?model=kumo")["model"]["model"] == "kumo_tabular"
-    # calibrated run gone: auto serves the baseline (not raw Kumo) and labels it a fallback
+    # calibrated run gone: auto serves the baseline (not raw Kumo) and, under the rollback order, labels it a fallback
     ModelRun.objects.filter(model="kumo_tabular_calibrated").delete()
     caches["default"].clear()
     d = ok(client, BASE)
@@ -214,8 +224,10 @@ def test_driver_profile_is_a_tendency_with_a_wide_interval(client, stored):
     d = ok(client, "/api/chaos/drivers/aaa/profile/")
     assert d["driver"] == "AAA" and d["races"] == 16 and d["last_team"] == "T1" and "not skill" in d["label"]
     assert set(d["tendencies"]) == {"dnf_mechanical", "dnf_incident", "slow_stop", "unlucky_stop"}
-    for t in d["tendencies"].values():
-        assert 0 <= t["p10"] <= t["tendency"] <= t["p90"] <= 1 and t["races"] == 16
+    for name, t in d["tendencies"].items():
+        assert 0 <= t["p10"] <= t["tendency"] <= t["p90"] <= 1
+        # a mechanical failure belongs to the car: the team's record (two drivers x 16 races), not the driver's
+        assert (t["level"], t["races"]) == (("team", 32) if name == "dnf_mechanical" else ("driver", 16))
     assert d["tendencies"]["slow_stop"]["p90"] - d["tendencies"]["slow_stop"]["p10"] > 0.05  # 16 races: still wide
     assert client.get("/api/chaos/drivers/ZZZ/profile/").status_code == 404
     assert client.get("/api/chaos/drivers/AB/profile/").status_code == 400
@@ -231,7 +243,7 @@ def test_calibration_label_is_a_string_of_distinct_methods():
 
 
 def test_model_page_empty_then_populated(client, db):
-    assert ok(client, "/api/chaos/model/") == {"current_runs": [], "backtest": None}
+    assert ok(client, "/api/chaos/model/") == {"current_runs": [], "backtest": None, "simulator": None}
 
 
 def test_model_page_lists_runs_backtest_and_calibration(client, with_kumo):
@@ -244,7 +256,7 @@ def test_model_page_lists_runs_backtest_and_calibration(client, with_kumo):
     assert [r["model"] for r in d["current_runs"]] == ["kumo_tabular_calibrated", "kumo_tabular", "beta_binomial"]
     assert d["current_runs"][0]["calibration"] == "identity" and d["current_runs"][0]["calibrated"] is False  # a string, not the raw fit dict
     bt = d["backtest"]
-    assert bt["seasons"] == [2020, 2021, 2022, 2023] and bt["canada_check"]["ok"] is None
+    assert bt["seasons"] == [2022, 2023] and bt["canada_check"]["ok"] is None  # rolling origin: two seasons of burn-in
     cell = bt["results"]["beta_binomial"]["race|sc_vsc_red"]
     assert {"brier", "log_loss", "auc", "ece", "bins"} <= set(cell)
 
@@ -317,9 +329,9 @@ def test_model_page_serves_per_season_metrics_and_stays_backward_compatible(clie
     ps = bt["per_season"]
     assert set(ps) == set(bt["results"]) == {"beta_binomial"}
     cell = ps["beta_binomial"]["race|sc_vsc_red"]
-    assert set(cell) == {"2020", "2021", "2022", "2023"}
-    assert {"n", "base_rate", "brier", "log_loss", "auc"} <= set(cell["2021"])
-    assert cell["2021"] == rep["results"]["beta_binomial"]["race|sc_vsc_red"]["per_season"]["2021"]
+    assert set(cell) == {"2022", "2023"}
+    assert {"n", "base_rate", "brier", "log_loss", "auc"} <= set(cell["2022"])
+    assert cell["2022"] == rep["results"]["beta_binomial"]["race|sc_vsc_red"]["per_season"]["2022"]
     assert set(ps["beta_binomial"]) == set(bt["results"]["beta_binomial"])  # same cells as `results`
 
 

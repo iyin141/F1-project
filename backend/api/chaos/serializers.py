@@ -24,7 +24,10 @@ class ModelBlockSerializer(serializers.Serializer):
 
 
 class RaceChaosSerializer(serializers.Serializer):
+    payload_version = serializers.IntegerField(help_text="2: adds forecast and chaos_point; chaos_index keeps its v1 meaning")
     meta = serializers.DictField()
+    forecast = serializers.DictField(help_text="stage (pre_qualifying | post_qualifying | post_race), grid_source, entry_source, note")
+    chaos_point = serializers.DictField(help_text="status (ok | awaiting_grid | not_run), value in positions of extra spread, p10, p90, percentile, race{p_any_neutralisation, expected_retirements, p_winner_from_outside_top3_grid}, realised, validation{validated, verdict}")
     model = ModelBlockSerializer()
     targets = serializers.DictField(help_text="target -> probability, p10, p90 (race-level: at least one event)")
     chaos_index = serializers.FloatField(help_text="expected disruptive events: sum of the expected_events of index_targets")
@@ -35,11 +38,14 @@ class RaceChaosSerializer(serializers.Serializer):
 
 
 class DriversChaosSerializer(serializers.Serializer):
+    payload_version = serializers.IntegerField()
     meta = serializers.DictField()
+    forecast = serializers.DictField()
+    position_source = serializers.DictField(allow_null=True, help_text="the simulator run behind each driver's `position` block")
     model = ModelBlockSerializer()
     ranked_by = serializers.CharField()
     note = serializers.CharField()
-    drivers = serializers.ListField(child=serializers.DictField())
+    drivers = serializers.ListField(child=serializers.DictField(), help_text="driver, team, targets, position{grid, expected_rank, p_win, p_podium, p_points, p_dnf, position_dist} or null before qualifying")
 
 
 class LapsChaosSerializer(serializers.Serializer):
@@ -68,6 +74,7 @@ class DriverProfileSerializer(serializers.Serializer):
 class ModelPageSerializer(serializers.Serializer):
     current_runs = serializers.ListField(child=serializers.DictField())
     backtest = serializers.DictField(allow_null=True)
+    simulator = serializers.DictField(allow_null=True, help_text="latest rolling-origin evaluation of the simulator: validated, verdict, mean scores per mode, paired tests")
 
 
 class CircuitListSerializer(serializers.Serializer):

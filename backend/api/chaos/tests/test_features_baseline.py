@@ -157,14 +157,35 @@ def test_small_sample_circuit_is_pulled_toward_its_type():
 
 
 def test_driver_rate_shrinks_to_team_then_global():
+    hist = [make_race(2020, i, "c", "street", [{"type": "dnf_collision", "driver": "AAA", "lap": 5, "end_lap": None}]) for i in range(1, 4)]
+    c = H.Counts()
+    for r in hist:
+        c.update(r)
+    rate = lambda code, team: c.rate("drv", "dnf_incident", H.drv_chain(code, team, "dnf_incident", 2020))[0]  # noqa: E731
+    assert rate("AAA", "T1") > rate("BBB", "T1") > rate("CCC", "T2")  # teammate shares some of the team's record
+
+
+def test_mechanical_failures_belong_to_the_car_not_the_driver():
     hist = [make_race(2020, i, "c", "street", [{"type": "dnf_engine", "driver": "AAA", "lap": 5, "end_lap": None}]) for i in range(1, 4)]
     c = H.Counts()
     for r in hist:
         c.update(r)
-    drv = c.rate("drv", "dnf_mechanical", H.drv_chain("AAA", "T1"))[0]
-    mate = c.rate("drv", "dnf_mechanical", H.drv_chain("BBB", "T1"))[0]
-    other_team = c.rate("drv", "dnf_mechanical", H.drv_chain("CCC", "T2"))[0]
-    assert drv > mate > other_team  # teammate shares some of the team's record, other team shares none
+    rate = lambda code, team: c.rate("drv", "dnf_mechanical", H.drv_chain(code, team, "dnf_mechanical", 2020))[0]  # noqa: E731
+    assert rate("AAA", "T1") == rate("BBB", "T1") > rate("CCC", "T2")  # teammates share the car's record exactly
+    assert H.drv_chain("AAA", "T1", "dnf_mechanical", 2020)[-1][0] == "team"
+
+
+def test_renamed_team_keeps_its_history():
+    hist = [make_race(2020, i, "c", "street", [{"type": "dnf_engine", "driver": "AAA", "lap": 5, "end_lap": None}]) for i in range(1, 4)]
+    for r in hist:
+        for d in r["drivers"].values():
+            d["team"] = "Toro Rosso" if d["team"] == "T1" else d["team"]
+    c = H.Counts()
+    for r in hist:
+        c.update(r)
+    old = c.rate("drv", "dnf_mechanical", H.drv_chain("AAA", "Toro Rosso", "dnf_mechanical", 2021))[0]
+    new = c.rate("drv", "dnf_mechanical", H.drv_chain("AAA", "RB", "dnf_mechanical", 2024))[0]
+    assert old == new > c.rate("drv", "dnf_mechanical", H.drv_chain("CCC", "T2", "dnf_mechanical", 2024))[0]
 
 
 # ---- predictions ----------------------------------------------------------------------------------------------

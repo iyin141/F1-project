@@ -97,9 +97,9 @@ def test_run_kumo_end_to_end_with_fake_model(fake):
     assert preds.filter(scope="lap_window").count() == n_ok("lap_window", M.H.RACE_TARGETS) * 6
     assert all(0 <= p.p10 <= p.probability <= p.p90 <= 1 for p in preds)
     assert FakeModel.calls and all(c["est"] == 4 for c in FakeModel.calls)
-    # the live-only column never reaches the model
+    # the live-only column never reaches the model, and neither does `year` (v1 served it while the backtest dropped it)
     feats = FeatureSet.objects.get(scope="lap_window").meta["feature"]
-    assert run.metrics["feature_columns"]["lap_window"] == len([c for c in feats if c != "live_restart_flag"])
+    assert run.metrics["feature_columns"]["lap_window"] == len([c for c in feats if c not in ("live_restart_flag", "year")])
 
 
 @pytest.mark.django_db
@@ -150,9 +150,23 @@ def test_calibration_is_identity_without_backtest_history(fake):
     assert M.calibrate_and_store(2030, 1)["status"] == "no_raw_predictions"
 
 
+def test_platt_calibration_fixes_overconfident_probabilities():
+    rng = np.random.default_rng(0)
+    true = rng.uniform(0.05, 0.6, 400)
+    y = (rng.random(400) < true).astype(int)
+    raw = np.clip(true ** 0.5, 0, 1)  # overconfident: pushed toward 1
+    f, (a, b) = M.platt(raw, y)
+    assert a > 0
+    assert M.log_loss(f(raw), y) < M.log_loss(raw, y)
+    assert M.platt(1 - raw, y) is None  # a decreasing map is refused (it would flip the band)
+
+
 @pytest.mark.django_db
-def test_calibration_fits_isotonic_when_backtest_exists(fake, monkeypatch):
+def test_calibration_fits_logistic_when_backtest_exists(fake, monkeypatch):
     monkeypatch.setattr(M, "CAL_MIN_POINTS", 20)
+    # the fake model's outputs carry no signal, so a real Platt fit may refuse (slope <= 0); pin a positive fit to
+    # test the wiring. The fit itself is tested above.
+    monkeypatch.setattr(M, "platt", lambda ps, ys: ((lambda v: np.clip(np.asarray(v, float) * 0.9 + 0.02, 0, 1)), (0.9, 0.02)))
     races = seeded()
     for r in races[2:]:  # backtest raw predictions for earlier races, then the target (last)
         M.run_kumo(r["year"], r["round"])
@@ -161,8 +175,8 @@ def test_calibration_fits_isotonic_when_backtest_exists(fake, monkeypatch):
     assert res["fitted"] > 0
     cal = ModelRun.objects.get(model="kumo_tabular_calibrated")
     assert cal.metrics["calibrated"] is True
-    fitted = [v for v in cal.calibration.values() if v["method"] == "isotonic"]
-    assert fitted and all("ece" in v and v["bins"] for v in fitted)
+    fitted = [v for v in cal.calibration.values() if v["method"] == "logistic"]
+    assert fitted and all("ece" in v and v["bins"] and v["slope"] > 0 for v in fitted)
     preds = ChaosPrediction.objects.filter(model_run=cal)
     assert all(0 <= p.p10 <= p.probability <= p.p90 <= 1 for p in preds)  # monotone map keeps the band ordered
     assert ModelRun.objects.filter(model="kumo_tabular").count() == len(races) - 2  # raw runs untouched
@@ -184,14 +198,15 @@ def names(ch):
 
 def test_chain_without_kumo(monkeypatch):
     monkeypatch.delenv("CHAOS_ENABLE_KUMO", raising=False)
-    assert names(build_pipeline(2024, 5)) == ["api.chaos.tasks.build_labels", "api.chaos.tasks.build_features", "api.chaos.tasks.run_baseline"]
+    assert names(build_pipeline(2024, 5)) == ["api.chaos.tasks.build_labels", "api.chaos.tasks.build_features",
+                                              "api.chaos.tasks.run_baseline", "api.chaos.tasks.run_simulation"]
 
 
 @pytest.mark.parametrize("val", ["1", "true", "True", "yes"])
 def test_chain_with_kumo_is_immutable_and_ml_steps_by_name(monkeypatch, val):
     monkeypatch.setenv("CHAOS_ENABLE_KUMO", val)
     ch = build_pipeline(2024, 5)
-    assert names(ch)[-2:] == ["api.chaos.ml_tasks.run_kumo", "api.chaos.ml_tasks.calibrate_and_store"] and len(ch.tasks) == 5
+    assert names(ch)[-2:] == ["api.chaos.ml_tasks.run_kumo", "api.chaos.ml_tasks.calibrate_and_store"] and len(ch.tasks) == 6
     assert all(t.immutable for t in ch.tasks) and ch.tasks[-1].args == (2024, 5)
 
 

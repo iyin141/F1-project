@@ -1,10 +1,10 @@
-"""Leave-one-season-out backtest for Chaos Point.
+"""Rolling-origin backtest of the Chaos Point event models (train on earlier seasons, score the next).
 
-  python manage.py chaos_backtest --seasons 2018-2025 --models beta_binomial,lightgbm,kumo [--backfill-kumo]
+  python manage.py chaos_backtest --seasons 2020-2026 --models beta_binomial,lightgbm,kumo [--backfill-kumo]
 
 Needs labels and features first: build_labels for every race, then build_features (see docs/v2/progress/A2-chaos.md).
 --backfill-kumo also runs the production run_kumo (expanding window: context = earlier races only) for every race, which
-stores the RAW per-race predictions that calibrate_and_store fits isotonic calibration on.
+stores the RAW per-race predictions that calibrate_and_store fits logistic calibration on.
 """
 import json
 
@@ -15,10 +15,10 @@ from api.chaos import history as H
 
 
 class Command(BaseCommand):
-    help = "Leave-one-season-out backtest (Beta-Binomial, LightGBM, Kumo) with Brier, log-loss, AUC, reliability, ECE."
+    help = "Rolling-origin backtest (Beta-Binomial, LightGBM, Kumo) with Brier, log-loss, AUC, reliability, ECE."
 
     def add_arguments(self, p):
-        p.add_argument("--seasons", default="", help="e.g. 2018-2025 or 2022,2023 (default: every stored season)")
+        p.add_argument("--seasons", default="", help="seasons to SCORE, e.g. 2020-2026 (default: every season with two earlier seasons)")
         p.add_argument("--models", default="beta_binomial,lightgbm,kumo")
         p.add_argument("--out", default="", help="report directory (default: <CHAOS_FEATURES_DIR>/backtest)")
         p.add_argument("--backfill-kumo", action="store_true", help="also store raw Kumo predictions for every race")
@@ -65,4 +65,4 @@ class Command(BaseCommand):
                     if seasons and r["year"] not in seasons:
                         continue
                     done += ml_tasks.run_kumo(r["year"], r["round"])["status"] == "ok"
-                self.stdout.write(f"stored raw Kumo predictions for {done} races; calibrate_and_store will now fit isotonic")
+                self.stdout.write(f"stored raw Kumo predictions for {done} races; calibrate_and_store will now fit logistic calibration")
