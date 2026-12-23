@@ -58,6 +58,8 @@ class _RaceView(APIView):
             extra = self.extra_key(request)
         except S.ParamError as exc:
             return _err(exc, 400)
+        if not S.in_schedule(year, round_number):
+            return _err(f"{year} has no round {round_number} in the stored schedule", 404)
         run, block = S.select_run(year, round_number, choice)
         if run is None:
             if choice != S.AUTO:

@@ -7,10 +7,19 @@ review Doc "Chaos Point option (c): architecture review and small-data fixes" (D
 
 ## What Chaos Point is now
 
-**Chaos Point (forecast)** = how much extra spread safety cars, crashes and failures add to the finishing order beyond
-what pace alone gives, in positions: mean over drivers of the standard deviation of the simulated classification rank
-with chaos on, minus the same with chaos off. Positive = a more chaotic race than average, negative = calmer. It comes
-with a model-doubt band (p10/p90 over pace bootstrap refits) and a percentile against other forecast races.
+**Chaos Point (forecast)** = how much safety cars, crashes and failures are expected to scatter the finishing order,
+compared with a typical race, in positions. The simulator stores the raw score: mean over drivers of the standard
+deviation of the simulated classification rank with chaos on, minus the same with chaos off (`raw_value`). The served
+`value` is that raw score minus the median raw score of the other forecast races, so above zero = more chaotic than a
+typical race, and its sign always agrees with the percentile.
+
+Why centred (v2.1, 2026-12-23): the live check found the raw score below zero for all 84 races checked while the
+percentiles ran from 23 to 100 (2024 R8: -0.11 and "more chaotic than 87%"). That is built into the raw score, not a
+ranking bug: chaos off gives every car the field-average retirement risk, and risk spread evenly scatters the order
+more than the same total risk concentrated on the fragile cars (and kappa ** (n - n_bar) averages above 1). The raw
+zero therefore means nothing; the ranking was right (no pair of races out of order). The model-doubt band (p10/p90
+over pace bootstrap refits) is shifted the same way. With fewer than 10 other races there is no typical race, and
+`value` is null while `raw_value` is still given.
 
 **Gate.** `validation.validated` is true only when the rolling backtest shows chaos on beating chaos off on per-driver
 log score (paired test on per-race totals, one-sided p < 0.05). Until then the number is shown as unproven.

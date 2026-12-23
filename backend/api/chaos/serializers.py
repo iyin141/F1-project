@@ -27,7 +27,7 @@ class RaceChaosSerializer(serializers.Serializer):
     payload_version = serializers.IntegerField(help_text="2: adds forecast and chaos_point; chaos_index keeps its v1 meaning")
     meta = serializers.DictField()
     forecast = serializers.DictField(help_text="stage (pre_qualifying | post_qualifying | post_race), grid_source, entry_source, note")
-    chaos_point = serializers.DictField(help_text="status (ok | awaiting_grid | not_run), value in positions of extra spread, p10, p90, percentile, race{p_any_neutralisation, expected_retirements, p_winner_from_outside_top3_grid}, realised, validation{validated, verdict}")
+    chaos_point = serializers.DictField(help_text="status (ok | awaiting_grid | not_run), stage, stage_note, value / p10 / p90 in positions compared with a typical race (above 0 = more chaotic than typical; null until 10 other races exist), direction (more | less | as), percentile, raw_value (spread chaos on minus chaos off, below 0 for almost every race), typical_raw, race{p_any_neutralisation, expected_retirements, p_winner_from_outside_top3_grid}, realised, validation{validated, verdict}")
     model = ModelBlockSerializer()
     targets = serializers.DictField(help_text="target -> probability, p10, p90 (race-level: at least one event)")
     chaos_index = serializers.FloatField(help_text="expected disruptive events: sum of the expected_events of index_targets")

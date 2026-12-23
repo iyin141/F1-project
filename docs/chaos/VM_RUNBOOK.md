@@ -9,6 +9,111 @@ What changed and why: `docs/chaos/ARCHITECTURE.md`. Data commands run in `worker
 Timings below were measured on a dev machine with synthetic data at real size (180 races, 20 drivers); expect the
 aarch64 VM to be 2 to 4 times slower. Record your real timings in step 12.
 
+## A. Fixes from the 2026-12-23 live test (run these first on a stack that already ran this runbook)
+
+A live check of 84 races (2023-2026) on the deployed API found: (1) every raw Chaos Point was below zero while the
+percentiles ranged 23 to 100, so 2024 R8 read -0.11 yet "more chaotic than 87%"; the score is now centred on the
+typical race, so its sign matches the percentile; (2) baseline runs from 2026-12-04 still key some drivers `#<number>`
+(2024 R8: #27, #31, #20, #11; 2026 R5: #41), so those drivers have no position block; (3) the stored 2026 schedule
+lists round 1 twice (24 entries for 23 rounds) and a baseline run exists for 2026 R24, which does not exist; (4) past
+races only have post-race runs, now labelled as hindcasts. The backend PR fixes (1), (3) going forward and the labels;
+these steps repair the stored data. Then continue from step 0 only if this stack never ran the runbook.
+
+A1. Deploy the fixes (after the PR "Chaos Point v2.1" is merged, or its branch `chaos/v2-fixes` to test first):
+
+```bash
+cd ~/F1-project && git fetch && git checkout All_Endpoints_integrated && git pull   # or: git checkout chaos/v2-fixes
+make build && dc up -d --force-recreate web beat worker-t3
+dc exec -T web python manage.py migrate --check
+```
+
+Pass: services healthy; `migrate --check` exits 0 (no migration in this PR).
+
+A2. Repair the 2026 schedule (stored once per round from now on) and check every season for repeated rounds:
+
+```bash
+dc exec -T worker-t3 python manage.py populate_schedule --year 2026 --force
+dc exec -T worker-t3 python manage.py shell -c "
+from collections import Counter
+from api.models import SeasonSchedule
+for s in SeasonSchedule.objects.order_by('year'):
+    c = Counter(r.get('round') for r in s.payload.get('races', []))
+    print(s.year, len(c), 'rounds', 'REPEATED:' if any(v > 1 for v in c.values()) else 'ok', [k for k, v in c.items() if v > 1])"
+```
+
+Pass: every line ends `ok`; 2026 shows 23 rounds. For any other year that shows `REPEATED`, run
+`populate_schedule --year <year> --force` and check again.
+
+A3. List, then delete, chaos runs for rounds that are not in the schedule (2026 R24 at least):
+
+```bash
+dc exec -T worker-t3 python manage.py shell -c "
+from api.chaos import service as S
+from api.chaos.models import ModelRun
+bad = [r for r in ModelRun.objects.exclude(model__in=['backtest','chaos_rolling']) if '-' in r.race_key and r.race_key.split('-')[0].isdigit() and not S.in_schedule(*map(int, r.race_key.split('-')))]
+print([(r.model, r.race_key, r.id) for r in bad])"
+```
+
+If the list is what you expect (2026-24 runs only), delete them by the ids it printed:
+`dc exec -T worker-t3 python manage.py shell -c "from api.chaos.models import ModelRun as M; print(M.objects.filter(id__in=[<ids>]).delete())"`.
+Pass: running the listing again prints `[]`; `curl -s -o /dev/null -w '%{http_code}\n' -H "X-API-Key: $KEY" http://localhost/api/chaos/races/2026/24/` prints `404`.
+
+A4. Rebuild the baseline predictions so no driver is keyed `#<number>` (driver codes were stored by step 4; the
+baselines were not rebuilt):
+
+```bash
+dc exec -T worker-t3 python manage.py chaos_backfill --years 2018-2026 --skip-ingest 2>&1 | tee ~/chaos_rebase.log | tail -5
+dc exec -T worker-t3 python manage.py shell -c "
+from api.chaos.models import ChaosPrediction as P
+print(sorted(set(P.objects.filter(entity__startswith='#').values_list('year','round_number','entity')))[:20])"
+```
+
+Pass: one `baseline <year> R<round>: ok` per race; the second command prints `[]`. If it lists rows, they belong to
+races whose result rows still lack a code: run `chaos_backfill --years <year> --codes-only` for that year and repeat.
+
+A5. Power check (not run yet; the rolling evaluation already ran and is validated: 51 of 93 races, p = 0.0045):
+
+```bash
+dc exec -T worker-t3 python manage.py chaos_power --from-data --seasons 2023-2026 --reps 30 --sims 800 | tee ~/chaos_power.txt
+```
+
+Pass: prints the effect size and `power NN% at N races`. Send it; it says how much the "validated" verdict can be trusted.
+
+A6. Re-run the rolling evaluation on the rebuilt data (confirms the verdict did not depend on the `#` keys):
+
+```bash
+dc exec -T worker-t3 python manage.py chaos_rolling --seasons 2023-2026 --tune --tune-seasons 2022 --boot 3 --sims 1500 | tee ~/chaos_rolling_v21.txt
+```
+
+Pass: ends `VALIDATED: True|False (...)` and `saved ModelRun <id>`. Report if it flipped from True.
+
+A7. Audit everything stored (new command; read-only, exits with an error on any fault):
+
+```bash
+dc exec -T worker-t3 python manage.py chaos_audit --years 2018-2026 --json /features/chaos_audit.json | tail -15
+```
+
+Pass: the last line reads `checked N races: 0 failures, ...`. Warnings `no_simulator_run` for 2018-2022 are expected
+(simulator runs were made for 2023 on); to add them: step 9 with `r['year'] >= 2019`.
+
+A8. API checks for the fixes:
+
+```bash
+KEY=$(grep '^INTERNAL_API_KEY=' .env | cut -d= -f2)
+curl -s -H "X-API-Key: $KEY" "http://localhost/api/chaos/races/2024/8/" | python3 -c "
+import json,sys; c=json.load(sys.stdin)['chaos_point']; print({k: c.get(k) for k in ('value','raw_value','typical_raw','direction','percentile','of_races','stage','stage_note')})"
+curl -s -H "X-API-Key: $KEY" "http://localhost/api/chaos/races/2024/8/drivers/" | python3 -c "
+import json,sys; d=json.load(sys.stdin); print('without position:', [r['driver'] for r in d['drivers'] if not r['position']])"
+```
+
+Pass: for 2024 R8 `value` is above 0 when `percentile` is above 50 (it was -0.11 at 87 before), `raw_value` keeps the
+old number, `stage_note` starts with `hindcast`; `without position: []`.
+
+A9. Frontend (repository `F1-PROJECT-FRONTEND`, PR "Show Chaos Point v2 on the race page"): deploy it the usual way
+after merging, then open `/race/2024/8`. Pass: the Chaos meter card starts with a "Chaos Point" block showing a signed
+value in positions, "more chaotic than N% of M races", a hindcast line, three numbers to check, and a badge that reads
+"Backtested" while the latest `chaos_rolling` run is validated (it reads "Not proven" otherwise).
+
 ## 0. Back up
 
 ```bash
@@ -55,14 +160,17 @@ Pass: the four `CHAOS_` values above appear; the schedule lists `chaos-refresh-a
 ## 4. Driver codes on stored results, then labels and features
 
 v1 keyed any driver without a pit or position row as `#<number>` (lap-1 crash victims). This stores Jolpica's code on
-every result row (one Jolpica call per race that lacks codes; safe to rerun), then rebuilds labels and features.
+every result row (one Jolpica call per race that lacks codes; safe to rerun), then rebuilds labels, features and the
+baseline predictions. (The first version of this step said `--skip-predict`; that left baseline runs keyed `#<number>`,
+which the 2026-12-23 live test found. Section A below repairs it.)
 
 ```bash
-dc exec -T worker-t3 python manage.py chaos_backfill --years 2018-2026 --codes-only --skip-predict 2>&1 | tee ~/chaos_codes.log | tail -20
+dc exec -T worker-t3 python manage.py chaos_backfill --years 2018-2026 --codes-only 2>&1 | tee ~/chaos_codes.log | tail -20
 ```
 
 Pass:
-- The log ends with `labels done.` and a `features: {...'status': 'ok', 'version': 'f2-...'}` line (feature version 2).
+- The log has `labels done.`, a `features: {...'status': 'ok', 'version': 'f2-...'}` line (feature version 2) and one
+  `baseline <year> R<round>: ok` line per race.
 - `grep -c "still missing" ~/chaos_codes.log` lines all read `0 still missing` (list any that do not).
 - No `#` keys remain:
 
