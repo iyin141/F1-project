@@ -80,15 +80,22 @@ class AskAPIView(APIView):
 
         if route(question, year, rnd).intent == "off_topic":
             return reply(off_topic_events())
-        vid, source = gates.visitor_id(request)
-        if not gates.visitor_allowed(vid):
-            logger.info("assistant.visitor_limit source=%s", source)
-            return reply([{"type": "error", "code": "visitor_limit",
-                           "message": "You have asked a lot of questions in a short time. Wait a minute, then try again."}])
         key = answer_cache.answer_key(question, year, rnd)
         cached = answer_cache.get_cached(key)
         if cached:
-            return reply([{**e, "cached": True} if e.get("type") == "done" else e for e in cached])
+            return reply([{**e, "cached": True, "cost_usd": 0.0, "original_cost_usd": e.get("cost_usd")}
+                          if e.get("type") == "done" else e for e in cached])
+        vid, source = gates.visitor_id(request)
+        gates.count_identity(source)
+        allowed, which = gates.visitor_allowed(vid, source)
+        if not allowed:
+            logger.info("assistant.visitor_limit source=%s limit=%s", source, which)
+            if which == "day":
+                return reply([{"type": "error", "code": "visitor_daily_limit", "limit": "day",
+                               "message": "You have reached today's question limit. Saved example answers still work; "
+                                          "try your own questions again tomorrow."}])
+            return reply([{"type": "error", "code": "visitor_limit", "limit": "minute",
+                           "message": "You have asked a lot of questions in a short time. Wait a minute, then try again."}])
         if not gates.inflight_enter():
             return reply([{"type": "error", "code": "busy",
                            "message": "The assistant is answering other questions right now. Try again in a minute."}])
@@ -121,6 +128,11 @@ class AssistantHealthAPIView(APIView):
             "claude": gates.health(),
             "budget": {"used_today": gates.budget_used(), "daily_limit": gates.daily_limit()},
             "inflight": gates.inflight(), "max_inflight": gates.max_inflight(),
+            # where today's visitor identities came from: "signed" means the frontend's X-Visitor-Sig verified;
+            # only x-real-ip / remote_addr means the shared secret is missing on one side (per-visitor limits are off)
+            "visitor_identity_today": gates.identity_counts(),
+            "visitor_limits": {"per_minute": gates.visitor_limits()[0], "per_day": gates.visitor_limits()[1],
+                               "apply_to_unsigned": gates.limit_unsigned()},
             "corpus_version": answer_cache.corpus_version(),
             "degraded": gates.claude_down() or gates.budget_used() >= gates.daily_limit(),
         })

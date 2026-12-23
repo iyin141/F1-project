@@ -12,6 +12,9 @@ import re
 from django.core.cache import cache
 from django.db.models import Count, Max
 
+# Part of every key: bump it whenever a code change alters answers, so a deploy never serves answers built by the
+# old pipeline (the corpus version only changes on re-ingest). 2 = Dec 23 fixes (regulations searched separately).
+PIPELINE_VERSION = "2"
 ANSWER_TTL = 24 * 3600
 EXAMPLE_TTL = 7 * 24 * 3600
 CACHEABLE = ("answered", "partial", "false_premise", "not_found")
@@ -43,7 +46,7 @@ def normalise_question(q: str) -> str:
 
 
 def answer_key(question: str, year: int | None, rnd: int | None) -> str:
-    raw = f"{corpus_version()}|{normalise_question(question)}|{year or ''}|{rnd or ''}"
+    raw = f"{PIPELINE_VERSION}|{corpus_version()}|{normalise_question(question)}|{year or ''}|{rnd or ''}"
     return "assistant:answer:" + hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 

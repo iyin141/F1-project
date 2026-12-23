@@ -16,6 +16,54 @@ Background: `docs/stewards/ARCHITECTURE.md`. What changed for the VM, in short:
 | Regression set and warm examples | `assistant_regression`, `warm_examples` | about $0.40 and $0.12 per run |
 | Optional: 2022-2025 stewards' decisions | `fetch_corpus --seasons ... --ingest` off-hours | no (embedding is local) |
 
+## Updates after the first deploy
+
+The first deploy is sections 0 to 16 below. For a later stewards update, run only this, then the release's own notes.
+
+1. Section 0's rules still hold. Pull the merged code (section 1) and back up (section 2) if the release has a migration.
+2. Rebuild and restart the stewards services:
+   ```bash
+   dc build web && dc build worker-rag
+   dc run --rm web python manage.py migrate assistant          # prints "No migrations to apply" when there are none
+   dc up -d --no-deps web worker-rag beat
+   ```
+3. Run the live regression set; it re-saves the example answers only if every case passes (costs about 50 cents):
+   ```bash
+   make stewards-check          # = dc exec worker-rag python manage.py assistant_regression --warm-on-pass
+   ```
+   Pass: every line `PASS`, then three `stored R01/R05/R12` lines. If any case fails, the old saved example answers
+   stay as they are; report the failing lines as printed and stop.
+
+### Release notes
+
+**Dec 23, 2026 (fixes from the Dec 23 re-test):** no migration, no re-indexing, no new settings.
+- Broad questions now search the regulations and the stewards' decisions separately, plus earlier years' regulations
+  when the question names no year. The answer says which year it quotes.
+- "story" no longer makes a real question off-topic; the page no longer labels the off-topic reply "Grounded in the
+  sources". The frontend part deploys by itself on Vercel when its PR is merged.
+- Saved answers from the old code are no longer used: the cache key now includes a pipeline version, so nothing needs
+  clearing. (Optional tidy-up: section 8 removes the old keys; they expire within 7 days anyway.)
+- Visitor limits: per-visitor limits now apply only to a signed visitor identity (the frontend's `X-Visitor-Sig`).
+  Unsigned requests all come from the Next.js server's address, and on Dec 23 the shared 30-a-day bucket locked the
+  page with "wait a minute" for everyone. The daily cap is now its own error (`visitor_daily_limit`), and saved answers
+  (the example buttons) are served before any limit is checked. `STEWARDS_LIMIT_UNSIGNED=1` restores the old behaviour;
+  leave it unset.
+- New in `GET /api/assistant/health`: `visitor_identity_today` (`signed` / `x-real-ip` / `remote_addr` counts) and
+  `visitor_limits`. After a few questions on the public page, `signed` should be the only non-zero count. If only
+  `x-real-ip` grows, `STEWARDS_VISITOR_SECRET` is missing or different in the frontend's server environment
+  (Vercel project settings) or in `.env`: report which, and don't print either value.
+- If someone is locked out today by the old code, clear today's per-visitor counters (keeps everything else):
+  ```bash
+  dc exec -T redis-cache redis-cli -n 1 --scan --pattern "cache:1:assistant:v:*:d:$(date -u +%F)" | xargs -r -n 100 docker compose exec -T redis-cache redis-cli -n 1 DEL
+  ```
+- Steps: "Updates after the first deploy" 1 to 3 above. Then one spot check (about 3 cents):
+  ```bash
+  curl -N -sS -X POST http://localhost/api/assistant/ask -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+    -d '{"question":"What'"'"'s the story behind car 44'"'"'s penalty at the 2026 Belgian GP?"}' | grep '^data' | tail -1 | head -c 300
+  ```
+  Pass: the last event's `status` is not `off_topic` (answered, partial or not_found are all fine).
+  And the identity check: `curl -sS http://localhost/api/assistant/health -H "X-API-Key: $KEY" | python3 -m json.tool | grep -A4 visitor_identity`.
+
 ## 0. Rules (unchanged from docs/VM_TAKEOVER.md)
 
 - The VM is shared. Never stop, restart, prune or reconfigure anything that isn't F1. No `docker system prune`, no global
@@ -156,7 +204,7 @@ Only the stewards keys, never `FLUSHDB` (the app cache is shared with other feat
 `cache:1:assistant:...` in Redis DB 1 of `redis-cache`.
 ```bash
 dc exec -T redis-cache redis-cli -n 1 --scan --pattern 'cache:1:assistant:answer:*' | wc -l
-dc exec -T redis-cache redis-cli -n 1 --scan --pattern 'cache:1:assistant:answer:*' | xargs -r -n 100 dc exec -T redis-cache redis-cli -n 1 DEL
+dc exec -T redis-cache redis-cli -n 1 --scan --pattern 'cache:1:assistant:answer:*' | xargs -r -n 100 docker compose exec -T redis-cache redis-cli -n 1 DEL
 dc exec -T redis-cache redis-cli -n 1 DEL cache:1:assistant:corpus_version
 ```
 Pass: the second scan count is 0. (On a first deploy there are no answer keys yet; that's fine.)

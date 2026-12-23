@@ -4,6 +4,7 @@
   python manage.py assistant_regression                 # all cases
   python manage.py assistant_regression --only R02 R07  # some cases
   python manage.py assistant_regression --limit 3
+  python manage.py assistant_regression --warm-on-pass   # after every deploy: re-save the example answers only if all pass
 
 Prints one line per case and writes evals/results/<timestamp>_regression.json. Exit code 1 if any case fails.
 """
@@ -23,8 +24,10 @@ class Command(BaseCommand):
         p.add_argument("--only", nargs="*", default=[])
         p.add_argument("--limit", type=int, default=0)
         p.add_argument("--out", default="")
+        p.add_argument("--warm-on-pass", action="store_true",
+                       help="when every case passes, rebuild the saved example answers (warm_examples --force)")
 
-    def handle(self, *a, only, limit, out, **kw):
+    def handle(self, *a, only, limit, out, warm_on_pass, **kw):
         from api.assistant.agent import run_agent
         from api.assistant.llm import ClaudeRunner
 
@@ -62,4 +65,10 @@ class Command(BaseCommand):
         path.write_text(json.dumps({"summary": summary, "rows": rows}, indent=1), encoding="utf-8")
         self.stdout.write(f"wrote {path}")
         if passed < len(rows):
+            if warm_on_pass:
+                self.stdout.write("example answers NOT rebuilt: fix the failing cases first (the old saved answers stay)")
             raise CommandError(f"{len(rows) - passed} regression case(s) failed")
+        if warm_on_pass:
+            from django.core.management import call_command
+
+            call_command("warm_examples", "--force", stdout=self.stdout)
