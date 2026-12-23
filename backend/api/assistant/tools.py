@@ -79,12 +79,16 @@ class ToolContext:
 _INT_YEAR = {"type": "integer", "minimum": MIN_YEAR, "maximum": MAX_YEAR}
 _INT_ROUND = {"type": "integer", "minimum": 1, "maximum": 30}
 DOC_TYPES = ["sporting_regs", "technical_regs", "other_regs", "stewards_decision", "event_notes"]
+SCOPES = {"regulations": ["sporting_regs", "technical_regs", "other_regs"],
+          "decisions": ["stewards_decision", "event_notes"]}
 
 SPECS: dict[str, dict] = {
     "search_documents": {
-        "description": "Search the FIA regulations, stewards' decisions and event notes. Use for any rule or ruling question.",
+        "description": "Search the FIA regulations, stewards' decisions and event notes. Use for any rule or ruling question. "
+                       "scope: regulations | decisions (default both); before_year: only documents older than that year.",
         "schema": {"type": "object", "properties": {"query": {"type": "string", "minLength": 3, "maxLength": 300},
-                                                      "year": _INT_YEAR, "doc_type": {"enum": DOC_TYPES}},
+                                                      "year": _INT_YEAR, "doc_type": {"enum": DOC_TYPES},
+                                                      "scope": {"enum": list(SCOPES)}, "before_year": _INT_YEAR},
                    "required": ["query"], "additionalProperties": False},
     },
     "get_article": {
@@ -193,8 +197,12 @@ def _ranked(items: list[Evidence]) -> list[Evidence]:
 def run_tool(name: str, args: dict, ctx: ToolContext, next_id: Callable[[], str]) -> list[Evidence]:
     """Execute one validated call. Returns [] when the tool found nothing (never raises for 'no data')."""
     if name == "search_documents":
-        hits = ctx.do_retrieve(args["query"], year=args.get("year") or ctx.year, doc_type=args.get("doc_type"),
-                               top_k=8, pool=20)
+        kw = {"doc_type": args.get("doc_type") or SCOPES.get(args.get("scope", ""))}
+        if args.get("before_year"):
+            kw["before_year"] = args["before_year"]   # the earlier-rules fallback: no year filter of its own
+        else:
+            kw["year"] = args.get("year") or ctx.year
+        hits = ctx.do_retrieve(args["query"], top_k=8, pool=20, **kw)
         return _ranked([_doc_evidence(h, next_id(), name) for h in hits])
     if name == "get_article":
         found = lookup_article(args["number"], args.get("year") or ctx.year)

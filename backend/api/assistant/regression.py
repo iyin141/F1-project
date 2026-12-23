@@ -4,8 +4,9 @@ with what a correct answer looks like. Scored on what users see, not recall@8 (w
     intent     the router's decision                       (checked offline in tests and live)
     status     the answer's STATUS is in the allowed set
     article    some cited article starts with this prefix  (the chip label fix)
-    year       every cited document is from this year      (the current-rules default)
-    year_in    the cited year is one of these              (an article found by falling back across years)
+    year       the cited article (or, with no article, some cited document) is from this year (current rules)
+    year_in    every cited regulation is from one of these years (a rule found by falling back across years)
+    mentions_any  the answer contains one of these strings
     doc_type   some citation is of this document type
     mentions   the answer text contains this string        (the race the page sent reached the answer)
 """
@@ -38,13 +39,20 @@ def score_case(case: dict, result: dict, citations: list[dict], first_token_s: f
     if exp.get("article"):
         checks["article"] = any(a.upper().startswith(exp["article"].upper()) for a in arts)
     if exp.get("year") and status not in ("not_found", "off_topic"):
-        checks["year"] = bool(years) and years <= {exp["year"]}
+        if exp.get("article"):
+            hit = [c for c in citations if (c.get("article") or "").upper().startswith(exp["article"].upper())]
+            checks["year"] = bool(hit) and all(c.get("year") == exp["year"] for c in hit)
+        else:
+            checks["year"] = exp["year"] in years
     if exp.get("year_in"):
-        checks["year"] = bool(years) and years <= set(exp["year_in"])
+        reg_years = {c.get("year") for c in citations if (c.get("doc_type") or "").endswith("_regs") and c.get("year")}
+        checks["year"] = bool(reg_years) and reg_years <= set(exp["year_in"])
     if exp.get("doc_type"):
         checks["doc_type"] = any(c.get("doc_type") == exp["doc_type"] for c in citations)
     if exp.get("mentions"):
         checks["mentions"] = exp["mentions"] in (result.get("answer") or "")
+    if exp.get("mentions_any"):
+        checks["mentions"] = any(m in (result.get("answer") or "") for m in exp["mentions_any"])
     if first_token_s is not None and exp.get("max_first_token_s"):
         checks["latency"] = first_token_s <= exp["max_first_token_s"]
     return {"id": case["id"], "ok": all(checks.values()), "checks": checks, "status": status, "articles": arts,

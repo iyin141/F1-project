@@ -28,9 +28,12 @@ OFF_TOPIC_TEXT = ("I only answer questions about the FIA Formula 1 regulations a
 _LETTER_ARTICLE = re.compile(r"(?<![A-Za-z0-9.])([A-F]\d{1,2}(?:\.\d{1,3}){1,3})(?![0-9])")
 _NAMED_ARTICLE = re.compile(r"\b(?:article|art\.|appendix)\s*([A-F]?\d{1,2}(?:\.\d{1,3}){0,3})(?![0-9])", re.I)
 
-_OFF_TOPIC = re.compile(
-    r"\b(poem|poetry|haiku|limerick|song|lyrics|rap|story|stories|joke|recipe|essay|novel|"
-    r"translate|translation|write (?:me )?(?:some |a )?code|python script|sql query|homework)\b", re.I)
+# Asks for a creative piece or code: off-topic even with F1 words in them ("a poem about Monaco"). Words that also
+# appear in real questions ("the story behind car 44's penalty") are NOT here: the Dec 23 re-test refused that one.
+_CREATIVE = re.compile(
+    r"\b(poem|poems|poetry|haiku|limerick|song lyrics|lyrics|rap verse|joke|jokes|recipe|essay|novel|"
+    r"write (?:me )?(?:some |a )?code|python script|sql query|homework|"
+    r"write (?:me )?(?:a |an )?(?:song|story|stories|fan ?fic\w*))\b", re.I)
 _DOMAIN = re.compile(
     r"\b(f1|formula|fia|steward|stewards|regulation|regulations|rule|rules|article|appendix|penalt\w*|"
     r"race|races|racing|grand prix|gp|lap|laps|qualifying|sprint|grid|pit|pits|pitlane|pit lane|car|cars|driver|"
@@ -69,7 +72,9 @@ def find_articles(question: str) -> list[str]:
 
 
 def is_off_topic(question: str, has_context: bool = False) -> bool:
-    if _OFF_TOPIC.search(question):
+    """Off-topic = asks for a creative piece or code, or has no F1/rules word at all (and no article, year or race).
+    A question with F1 words otherwise always reaches the pipeline; a wrong refusal costs more than one model call."""
+    if _CREATIVE.search(question):
         return True
     return not has_context and not _DOMAIN.search(question)
 
@@ -97,19 +102,25 @@ def route(question: str, year: int | None = None, rnd: int | None = None) -> Rou
 
 def plan(r: Route) -> list[dict]:
     """The fixed tool calls for a route, in the same shape the planner used to return (validated and run by
-    agent.tools_node). Year filters: the year the request/question names, else the current regulations."""
+    agent.tools_node, at most 3 per round). Regulations and stewards' decisions are searched SEPARATELY: one search
+    filtered to 2026 returned mostly decisions and crowded out the 2026 penalty list (Dec 23 re-test, example 1).
+    When the question names no year, the rules search of the current year is joined by one of the earlier rules,
+    because some rules (super-licence penalty points) are not in the 2026 text that was fetched."""
     q = r.question[:300]
-    search = {"tool": "search_documents", "args": {"query": q, "year": r.rules_year}}
+    regs = {"tool": "search_documents", "args": {"query": q, "year": r.rules_year, "scope": "regulations"}}
+    decisions = {"tool": "search_documents", "args": {"query": q, "year": r.rules_year, "scope": "decisions"}}
+    earlier = {"tool": "search_documents", "args": {"query": q, "before_year": r.rules_year, "scope": "regulations"}}
+    default_year = r.year_source == "default"
     if r.intent == "off_topic":
         return []
     if r.intent == "article":
         calls = [{"tool": "get_article", "args": {"number": a, **({"year": r.year} if r.year else {})}} for a in r.articles]
-        return calls + [search]
+        return (calls + [regs])[:3]
     race_calls = []
     if r.year is not None and r.round is not None:
         race_calls = [{"tool": "get_incidents", "args": {"y": r.year, "r": r.round}}]
     if r.intent == "precedent":
-        return race_calls + [{"tool": "similar_past_decisions", "args": {"offence": q, "n": 5}}, search]
+        return (race_calls + [{"tool": "similar_past_decisions", "args": {"offence": q, "n": 5}}, regs])[:3]
     if r.intent == "race":
-        return race_calls + [search]
-    return [search]
+        return (race_calls + [decisions, regs])[:3]
+    return [regs, decisions] + ([earlier] if default_year else [])

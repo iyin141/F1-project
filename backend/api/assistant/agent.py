@@ -75,13 +75,16 @@ ANSWER_SYSTEM = (
     "answered (the evidence answers the question); partial (it answers part: say which part is missing); "
     "false_premise (the question assumes something the evidence contradicts, such as a wrong article, penalty or fact: "
     "say so plainly and give what the evidence actually says, with citations); not_found (the evidence does not "
-    "address the question). If the evidence shows the rule that applies but no exception of the kind asked about, that "
-    "is an answer (answered or partial), not not_found.\n"
+    "address the question). If the evidence shows the rule that applies but no exception of the kind asked about (for "
+    "example the power unit element limits, with nothing about red flags), that is an answer: give the rule, say the "
+    "evidence names no such exception, and use partial; not_found is only for evidence that does not touch the subject.\n"
     "Cite every claim with the evidence id in square brackets, for example [E2] or [E1][E3]; never cite an id that is "
     "not in the list. When you name an article, write its number exactly as the evidence prints it, in the same "
     "sentence as its citation, and give the page when the evidence gives it. The current regulations are those of the "
-    "rules year in the request context unless the question names another year; when an evidence item is from another "
-    "year, say which year. Quote at most 300 characters in any one quotation, and otherwise paraphrase; never "
+    "rules year in the request context unless the question names another year. Prefer rules-year evidence; use an "
+    "earlier year's regulations only when the rules-year evidence does not cover the point, and then say which year you "
+    "are quoting and that the current rules may differ. Use stewards' decisions as examples of how a rule was applied, "
+    "not as the rule itself. Quote at most 300 characters in any one quotation, and otherwise paraphrase; never "
     "reproduce long passages of the regulations. For not_found, write \"Evidence not found.\" and one sentence saying "
     "what was searched. Be concise (under 200 words)."
 )
@@ -336,6 +339,10 @@ def route_after_plan(state: AgentState) -> str:
     return "tools" if state["plan"].get("action") == "tools" else "answer"
 
 
+def _doc_key(e: Evidence) -> tuple:
+    return (e.url, e.page, " ".join(e.text.split())[:200])
+
+
 def tools_node(state: AgentState, config) -> dict:
     c = _cfg(config)
     ctx: ToolContext = c["ctx"]
@@ -363,6 +370,8 @@ def tools_node(state: AgentState, config) -> dict:
                 continue
             made.append(sig)
             found = run_tool(name, args, ctx, next_id)
+            seen = {_doc_key(e) for e in evidence if e.kind == "document"}
+            found = [e for e in found if e.kind != "document" or _doc_key(e) not in seen]  # same passage, two calls
             evidence += found
             if not found:
                 observations.append(f"{sig} returned nothing")
@@ -383,6 +392,8 @@ def answer_context(state: AgentState, route: dict | None, shown: list[Evidence])
     rules_year = (route or {}).get("rules_year")
     if rules_year:
         lines.append(f"Rules year: {rules_year}")
+        if any(e.year and e.year < rules_year and e.doc_type.endswith("_regs") for e in shown):
+            lines.append(f"Regulations from before {rules_year} are included only as a fallback.")
     for e in shown:
         fb = e.meta.get("fallback_from")
         if fb:
@@ -500,7 +511,7 @@ def _run_router(question, year, rnd, *, runner, emit, retrieve) -> dict:
         return {"result": _done(emit, base, OFF_TOPIC_TEXT, "off_topic", [], cost_usd=0.0), "evidence": []}
     state["plan"] = {"action": "tools", "tool_calls": router.plan(r), "message": _search_message(r)}
     state.update(tools_node(state, cfg))
-    if not state["evidence"] and r.year_source == "default":  # nothing in the current rules: try every year once
+    if not state["evidence"] and r.year_source == "default":  # nothing at all: try every year and type once
         state["plan"] = {"action": "tools", "message": "Searching every year",
                          "tool_calls": [{"tool": "search_documents", "args": {"query": question[:300]}}]}
         state.update(tools_node(state, cfg))
