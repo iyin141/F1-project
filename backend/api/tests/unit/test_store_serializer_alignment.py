@@ -40,3 +40,12 @@ class StoreSerializerAlignmentTest(TestCase):
 
         record = store_season_schedule(2024, races)
         self.assertEqual(record.payload.get("races"), RaceSerializer(races, many=True).data)
+
+    def test_season_schedule_stores_a_repeated_round_once(self):
+        races = [
+            {"round": 1, "name": "Australian Grand Prix", "date": "2026-03-08", "location": "Melbourne", "country": "Australia"},
+            {"round": 1, "name": "Australian Grand Prix", "date": "2026-03-08", "location": "Melbourne", "country": "Australia"},
+            {"round": 2, "name": "Chinese Grand Prix", "date": "2026-03-15", "location": "Shanghai", "country": "China"},
+        ]
+        record = store_season_schedule(2026, races)
+        self.assertEqual([r["round"] for r in record.payload["races"]], [1, 2])

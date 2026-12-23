@@ -182,18 +182,46 @@ def _latest_rolling():
     return ModelRun.objects.filter(model=ROLLING_MODEL).order_by("-created_at", "-id").first()
 
 
-def _percentile(value, exclude_key) -> dict:
-    """Share of other races' Chaos Points below this one (one value per race, post-qualifying preferred)."""
+def _pool(exclude_key) -> list[float]:
+    """Raw Chaos Point of every other race with a simulator run (one per race, post-qualifying preferred)."""
     best = {}
     for key, stage, m in ModelRun.objects.filter(model=SIM_MODEL).exclude(race_key=exclude_key).values_list("race_key", "size", "metrics"):
         cp = ((m or {}).get("chaos_point") or {}).get("value")
         if cp is not None and (key not in best or stage == "post_qualifying"):
             best[key] = cp
-    vals = list(best.values())
-    if len(vals) < 10:
-        return {"percentile": None, "of_races": len(vals), "note": "needs at least 10 other forecast races"}
+    return list(best.values())
+
+
+MIN_POOL = 10
+
+
+def _percentile(value, exclude_key) -> dict:
+    """Share of other races' raw Chaos Points below this one."""
+    vals = _pool(exclude_key)
+    if len(vals) < MIN_POOL:
+        return {"percentile": None, "of_races": len(vals), "note": f"needs at least {MIN_POOL} other forecast races"}
     return {"percentile": round(100 * sum(v < value for v in vals) / len(vals)), "of_races": len(vals),
             "note": f"more chaotic than this share of {len(vals)} forecast races"}
+
+
+def _centred(cp, exclude_key) -> dict:
+    """The raw score (spread with chaos on minus chaos off) is below zero for almost every race by construction: chaos
+    off gives every car the field-average retirement risk, and risk spread evenly scatters the order more than the same
+    total risk concentrated on the fragile cars. So its zero means nothing and its sign disagreed with the percentile
+    (2024 R8: -0.11 but more chaotic than 87% of races). The served value is centred on the typical race (the median
+    of other races), so above zero = more chaotic than typical, matching a percentile above 50."""
+    raw = cp.get("value")
+    vals = sorted(_pool(exclude_key))
+    if raw is None or len(vals) < MIN_POOL:
+        return {"value": None, "p10": None, "p90": None, "typical_raw": None}
+    n = len(vals)
+    typical = vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2
+    sh = lambda v: round(v - typical, 3) if v is not None else None  # noqa: E731
+    return {"value": sh(raw), "p10": sh(cp.get("p10")), "p90": sh(cp.get("p90")), "typical_raw": round(typical, 3)}
+
+
+STAGE_NOTES = {"post_qualifying": "forecast made after qualifying, before the start, from the qualifying order (grid penalties are not applied)",
+               "post_race": "hindcast: worked out after the race from races before it and the real starting grid, not a forecast made at the time"}
 
 
 def forecast_block(target) -> dict:
@@ -204,6 +232,19 @@ def forecast_block(target) -> dict:
              "post_race": "the race has been run"}
     return {"stage": target.get("stage"), "grid_source": target.get("grid_source"),
             "entry_source": target.get("entry_source"), "note": notes.get(target.get("stage"), "")}
+
+
+def in_schedule(year, rnd) -> bool:
+    """False only when a schedule is stored for the year and has no such round (a stored result also counts). v2.0
+    built predictions for 2026 R24, a round that does not exist (the stored 2026 schedule lists round 1 twice)."""
+    from api.models import SeasonSchedule
+
+    if RaceResultData.objects.filter(year=year, round_number=rnd, session="R").exists():
+        return True
+    sched = SeasonSchedule.objects.filter(year=year).first()
+    if sched is None:
+        return True
+    return any(r.get("round") == rnd for r in (sched.payload or {}).get("races", []))
 
 
 def chaos_point_block(year, rnd, target) -> dict:
@@ -217,13 +258,18 @@ def chaos_point_block(year, rnd, target) -> dict:
         return {"status": status, "value": None, "validation": validation}
     m = run.metrics or {}
     cp = m.get("chaos_point") or {}
+    c = _centred(cp, run.race_key)
+    pct = _percentile(cp.get("value", 0.0), run.race_key)
+    direction = None if c["value"] is None else ("more" if c["value"] > 0 else ("less" if c["value"] < 0 else "as"))
     return {"status": "ok", "stage": run.size, "made_at": run.created_at.isoformat(), "run_id": run.id,
-            "value": cp.get("value"), "p10": cp.get("p10"), "p90": cp.get("p90"), "unit": cp.get("unit"),
-            "spread_on": cp.get("spread_on"), "spread_off": cp.get("spread_off"),
-            **_percentile(cp.get("value", 0.0), run.race_key), "race": m.get("race", {}), "realised": m.get("realised"),
-            "validation": validation,
-            "label": "Extra spread in the finishing order that safety cars, crashes and failures add beyond pace. "
-                     "Shown as a forecast only; read `validation` before treating it as proven."}
+            "value": c["value"], "p10": c["p10"], "p90": c["p90"], "direction": direction,
+            "unit": "positions of finishing-order spread compared with a typical race (median of the other forecast races)",
+            "raw_value": cp.get("value"), "raw_p10": cp.get("p10"), "raw_p90": cp.get("p90"), "typical_raw": c["typical_raw"],
+            "raw_unit": cp.get("unit"), "spread_on": cp.get("spread_on"), "spread_off": cp.get("spread_off"),
+            **pct, "race": m.get("race", {}), "realised": m.get("realised"), "validation": validation,
+            "stage_note": STAGE_NOTES.get(run.size, ""),
+            "label": "How much safety cars, crashes and failures are expected to scatter the finishing order, compared with a "
+                     "typical race. Read `validation` before treating it as proven."}
 
 
 def race_payload(year, rnd, run, block) -> dict:

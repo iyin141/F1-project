@@ -125,8 +125,9 @@ def test_v2_race_and_drivers_payloads(history, client, monkeypatch):
     caches["default"].clear()
     d = client.get(BASE).json()
     cp = d["chaos_point"]
-    assert cp["status"] == "ok" and cp["stage"] == "post_qualifying" and cp["p10"] <= cp["p90"]
+    assert cp["status"] == "ok" and cp["stage"] == "post_qualifying" and cp["raw_p10"] <= cp["raw_p90"]
     assert cp["percentile"] is None and cp["of_races"] == 0  # needs 10 other forecast races
+    assert cp["value"] is None and cp["raw_value"] is not None  # no centred value until there is a typical race to compare
     assert cp["validation"]["validated"] is False and "not evaluated" in cp["validation"]["verdict"]
     dr = client.get(BASE + "drivers/").json()
     assert dr["position_source"]["stage"] == "post_qualifying"

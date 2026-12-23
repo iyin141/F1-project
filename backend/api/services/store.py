@@ -7,6 +7,7 @@ calling it twice with the same key is idempotent. Also backfills Redis cache.
 from __future__ import annotations
 
 import json
+import logging
 from typing import Optional
 
 from django.db import transaction
@@ -60,6 +61,8 @@ from api.schedule.serializers import RaceSerializer
 # ---------------------------------------------------------------------------
 # Results
 # ---------------------------------------------------------------------------
+
+logger = logging.getLogger(__name__)
 
 def store_qualifying_results(year: int, round_number: int, results_list: list[dict]) -> QualifyingResultData:
     """Upsert a QualifyingResultData row for (year, round_number)."""
@@ -217,7 +220,18 @@ def store_season_schedule(year: int, races_list: list[dict]) -> SeasonSchedule:
 
     The payload schema is: {"races": [...]}
     Each item should contain at minimum: round, name, date, location, country.
+    A round listed twice is stored once (the first entry wins): the stored 2026 schedule listed round 1 twice, so it
+    had 24 entries for 23 rounds and Chaos Point was built for a round 24 that does not exist.
     """
+    seen, unique = set(), []
+    for race in races_list:
+        rnd = race.get("round") if isinstance(race, dict) else None
+        if rnd is not None and rnd in seen:
+            logger.warning("event=duplicate_round command=store_season_schedule year=%s round=%s", year, rnd)
+            continue
+        seen.add(rnd)
+        unique.append(race)
+    races_list = unique
     serialized = RaceSerializer(races_list, many=True).data
     record, _ = SeasonSchedule.objects.update_or_create(
         year=year,
