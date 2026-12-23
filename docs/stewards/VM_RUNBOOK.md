@@ -43,12 +43,26 @@ The first deploy is sections 0 to 16 below. For a later stewards update, run onl
   sources". The frontend part deploys by itself on Vercel when its PR is merged.
 - Saved answers from the old code are no longer used: the cache key now includes a pipeline version, so nothing needs
   clearing. (Optional tidy-up: section 8 removes the old keys; they expire within 7 days anyway.)
+- Visitor limits: per-visitor limits now apply only to a signed visitor identity (the frontend's `X-Visitor-Sig`).
+  Unsigned requests all come from the Next.js server's address, and on Dec 23 the shared 30-a-day bucket locked the
+  page with "wait a minute" for everyone. The daily cap is now its own error (`visitor_daily_limit`), and saved answers
+  (the example buttons) are served before any limit is checked. `STEWARDS_LIMIT_UNSIGNED=1` restores the old behaviour;
+  leave it unset.
+- New in `GET /api/assistant/health`: `visitor_identity_today` (`signed` / `x-real-ip` / `remote_addr` counts) and
+  `visitor_limits`. After a few questions on the public page, `signed` should be the only non-zero count. If only
+  `x-real-ip` grows, `STEWARDS_VISITOR_SECRET` is missing or different in the frontend's server environment
+  (Vercel project settings) or in `.env`: report which, and don't print either value.
+- If someone is locked out today by the old code, clear today's per-visitor counters (keeps everything else):
+  ```bash
+  dc exec -T redis-cache redis-cli -n 1 --scan --pattern "cache:1:assistant:v:*:d:$(date -u +%F)" | xargs -r -n 100 docker compose exec -T redis-cache redis-cli -n 1 DEL
+  ```
 - Steps: "Updates after the first deploy" 1 to 3 above. Then one spot check (about 3 cents):
   ```bash
   curl -N -sS -X POST http://localhost/api/assistant/ask -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
     -d '{"question":"What'"'"'s the story behind car 44'"'"'s penalty at the 2026 Belgian GP?"}' | grep '^data' | tail -1 | head -c 300
   ```
   Pass: the last event's `status` is not `off_topic` (answered, partial or not_found are all fine).
+  And the identity check: `curl -sS http://localhost/api/assistant/health -H "X-API-Key: $KEY" | python3 -m json.tool | grep -A4 visitor_identity`.
 
 ## 0. Rules (unchanged from docs/VM_TAKEOVER.md)
 
@@ -190,7 +204,7 @@ Only the stewards keys, never `FLUSHDB` (the app cache is shared with other feat
 `cache:1:assistant:...` in Redis DB 1 of `redis-cache`.
 ```bash
 dc exec -T redis-cache redis-cli -n 1 --scan --pattern 'cache:1:assistant:answer:*' | wc -l
-dc exec -T redis-cache redis-cli -n 1 --scan --pattern 'cache:1:assistant:answer:*' | xargs -r -n 100 dc exec -T redis-cache redis-cli -n 1 DEL
+dc exec -T redis-cache redis-cli -n 1 --scan --pattern 'cache:1:assistant:answer:*' | xargs -r -n 100 docker compose exec -T redis-cache redis-cli -n 1 DEL
 dc exec -T redis-cache redis-cli -n 1 DEL cache:1:assistant:corpus_version
 ```
 Pass: the second scan count is 0. (On a first deploy there are no answer keys yet; that's fine.)

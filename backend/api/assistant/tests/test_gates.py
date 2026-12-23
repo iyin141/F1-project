@@ -36,6 +36,7 @@ def test_off_topic_is_answered_without_a_worker_or_model(client, counting):  # n
 
 
 def test_visitor_limit_per_minute(client, counting, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("STEWARDS_LIMIT_UNSIGNED", "1")   # the test client sends no signed header
     monkeypatch.setenv("STEWARDS_VISITOR_PER_MINUTE", "2")
     for i in range(2):
         assert ask(client, f"What penalty number {i}?")[-1][0] == "done"
@@ -104,3 +105,35 @@ def test_health_endpoint_reads_the_cache_only(client, wired, monkeypatch):  # no
     assert r.status_code == 200 and body["claude"]["code"] == "unknown" and body["budget"]["daily_limit"] == 300
     gates.record_health(True)
     assert client.get("/api/assistant/health").json()["claude"]["ok"] is True
+
+
+def signed(monkeypatch, ip="203.0.113.7"):
+    monkeypatch.setenv("STEWARDS_VISITOR_SECRET", "s3cret")
+    return {"HTTP_X_VISITOR_IP": ip, "HTTP_X_VISITOR_SIG": gates.sign_ip(ip, "s3cret")}
+
+
+def test_daily_limit_has_its_own_code_and_message(client, counting, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("STEWARDS_VISITOR_PER_DAY", "1")
+    h = signed(monkeypatch)
+    assert ask(client, "What penalty number 1?", **h)[-1][0] == "done"
+    err = ask(client, "What penalty number 2?", **h)[-1][1]
+    assert err["code"] == "visitor_daily_limit" and "tomorrow" in err["message"]
+    other = ask(client, "What penalty number 3?", **signed(monkeypatch, "198.51.100.4"))
+    assert other[-1][0] == "done"                                          # another visitor is not affected
+
+
+def test_unsigned_identities_are_not_limited_per_visitor_by_default(client, counting, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("STEWARDS_VISITOR_PER_MINUTE", "1")
+    for i in range(3):                                                     # all share the proxy's X-Real-IP
+        assert ask(client, f"What penalty number {i}?", HTTP_X_REAL_IP="10.0.0.2")[-1][0] == "done"
+    assert gates.identity_counts()["x-real-ip"] == 3
+    assert client.get("/api/assistant/health").json()["visitor_identity_today"]["x-real-ip"] == 3
+
+
+def test_saved_answers_are_served_past_the_visitor_limit(client, counting, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("STEWARDS_VISITOR_PER_DAY", "1")
+    h = signed(monkeypatch)
+    first = ask(client, **h)
+    again = ask(client, **h)                                               # same question: cached, not counted
+    assert again[-1][1]["cached"] and again[-1][1]["cost_usd"] == 0.0 and first[-1][1]["cost_usd"] == 0.02
+    assert len(counting) == 1

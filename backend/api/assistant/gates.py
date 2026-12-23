@@ -75,12 +75,33 @@ def _bump(key: str, ttl: int) -> int:
         return 1
 
 
-def visitor_allowed(vid: str) -> bool:
+def limit_unsigned() -> bool:
+    """Whether to apply per-visitor limits to an identity that is NOT a signed visitor header. Off by default: behind the
+    Next.js proxy, X-Real-IP is the proxy's address, so every visitor shares one bucket and a few testers can lock the
+    page for everyone for the rest of the day (seen on Dec 23). The global daily budget still applies."""
+    return os.environ.get("STEWARDS_LIMIT_UNSIGNED", "0") == "1"
+
+
+def count_identity(source: str) -> None:
+    _bump(f"assistant:ident:{source}:{date.today().isoformat()}", 2 * 86400)
+
+
+def identity_counts() -> dict:
+    today = date.today().isoformat()
+    return {s: int(cache.get(f"assistant:ident:{s}:{today}") or 0) for s in ("signed", "x-real-ip", "remote_addr")}
+
+
+def visitor_allowed(vid: str, source: str = "signed") -> tuple[bool, str]:
+    """(allowed, which limit was hit: "" | "minute" | "day")."""
+    if source != "signed" and not limit_unsigned():
+        return True, ""
     per_min, per_day = visitor_limits()
     minute = int(time.time() // 60)
     if _bump(f"assistant:v:{vid}:m:{minute}", 120) > per_min:
-        return False
-    return _bump(f"assistant:v:{vid}:d:{date.today().isoformat()}", 2 * 86400) <= per_day
+        return False, "minute"
+    if _bump(f"assistant:v:{vid}:d:{date.today().isoformat()}", 2 * 86400) > per_day:
+        return False, "day"
+    return True, ""
 
 
 def budget_take() -> bool:
