@@ -4,7 +4,7 @@ s            ?= web
 APPS         = web beat flower worker-t1 worker-t2 worker-t3 worker-t4 worker-t5 worker-t6 worker-rag worker-ml
 
 
-.PHONY: test-neon-migration backup restore backups migrate-from-neon migrate-check lint build build-ml up up-ml down logs ps migrate shell test dev dev-down
+.PHONY: stewards-check test-neon-migration backup restore backups migrate-from-neon migrate-check lint build build-ml up up-ml down logs ps migrate shell test dev dev-down
 
 build:            ## Build the API/worker image
 	$(COMPOSE) build web
@@ -62,6 +62,9 @@ migrate-from-neon: ## make migrate-from-neon NEON_DATABASE_URL=postgres://...  (
 
 test-neon-migration: ## Rehearse migrate_from_neon.sh against a fake Neon database on the stack's own postgres
 	$(COMPOSE) exec -T pgbackup sh /scripts/test_migrate_from_neon.sh
+
+stewards-check:   ## After every deploy (VM, costs about 50 cents of Claude usage): live stewards regression set; re-saves the example answers only if every case passes
+	$(COMPOSE) exec worker-rag python manage.py assistant_regression --warm-on-pass
 
 migrate-check:    ## Fail if any migration is unapplied
 	$(COMPOSE) run --rm --no-deps -e RUN_MIGRATIONS=0 web python manage.py migrate --check

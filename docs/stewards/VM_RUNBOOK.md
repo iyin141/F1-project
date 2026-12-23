@@ -16,6 +16,40 @@ Background: `docs/stewards/ARCHITECTURE.md`. What changed for the VM, in short:
 | Regression set and warm examples | `assistant_regression`, `warm_examples` | about $0.40 and $0.12 per run |
 | Optional: 2022-2025 stewards' decisions | `fetch_corpus --seasons ... --ingest` off-hours | no (embedding is local) |
 
+## Updates after the first deploy
+
+The first deploy is sections 0 to 16 below. For a later stewards update, run only this, then the release's own notes.
+
+1. Section 0's rules still hold. Pull the merged code (section 1) and back up (section 2) if the release has a migration.
+2. Rebuild and restart the stewards services:
+   ```bash
+   dc build web && dc build worker-rag
+   dc run --rm web python manage.py migrate assistant          # prints "No migrations to apply" when there are none
+   dc up -d --no-deps web worker-rag beat
+   ```
+3. Run the live regression set; it re-saves the example answers only if every case passes (costs about 50 cents):
+   ```bash
+   make stewards-check          # = dc exec worker-rag python manage.py assistant_regression --warm-on-pass
+   ```
+   Pass: every line `PASS`, then three `stored R01/R05/R12` lines. If any case fails, the old saved example answers
+   stay as they are; report the failing lines as printed and stop.
+
+### Release notes
+
+**Dec 23, 2026 (fixes from the Dec 23 re-test):** no migration, no re-indexing, no new settings.
+- Broad questions now search the regulations and the stewards' decisions separately, plus earlier years' regulations
+  when the question names no year. The answer says which year it quotes.
+- "story" no longer makes a real question off-topic; the page no longer labels the off-topic reply "Grounded in the
+  sources". The frontend part deploys by itself on Vercel when its PR is merged.
+- Saved answers from the old code are no longer used: the cache key now includes a pipeline version, so nothing needs
+  clearing. (Optional tidy-up: section 8 removes the old keys; they expire within 7 days anyway.)
+- Steps: "Updates after the first deploy" 1 to 3 above. Then one spot check (about 3 cents):
+  ```bash
+  curl -N -sS -X POST http://localhost/api/assistant/ask -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+    -d '{"question":"What'"'"'s the story behind car 44'"'"'s penalty at the 2026 Belgian GP?"}' | grep '^data' | tail -1 | head -c 300
+  ```
+  Pass: the last event's `status` is not `off_topic` (answered, partial or not_found are all fine).
+
 ## 0. Rules (unchanged from docs/VM_TAKEOVER.md)
 
 - The VM is shared. Never stop, restart, prune or reconfigure anything that isn't F1. No `docker system prune`, no global

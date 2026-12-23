@@ -88,7 +88,8 @@ class AskAPIView(APIView):
         key = answer_cache.answer_key(question, year, rnd)
         cached = answer_cache.get_cached(key)
         if cached:
-            return reply([{**e, "cached": True} if e.get("type") == "done" else e for e in cached])
+            return reply([{**e, "cached": True, "cost_usd": 0.0, "original_cost_usd": e.get("cost_usd")}
+                          if e.get("type") == "done" else e for e in cached])
         if not gates.inflight_enter():
             return reply([{"type": "error", "code": "busy",
                            "message": "The assistant is answering other questions right now. Try again in a minute."}])
