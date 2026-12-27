@@ -142,8 +142,7 @@ def _expected(preds) -> dict:
     return out
 
 
-def _factors(year, rnd, race_preds, top=5) -> list[dict]:
-    hist, target = H.target_race(year, rnd)
+def _factors(hist, target, race_preds, top=5) -> list[dict]:
     if not hist or target is None:
         return []
     counts = H.Counts()
@@ -277,14 +276,14 @@ def race_payload(year, rnd, run, block) -> dict:
     race = preds.get("race", {}).get("", {})
     exp = _expected(preds)
     idx = [t for t in INDEX_TARGETS if t in exp]
-    _, target = H.target_race(year, rnd)
+    hist, target = H.target_race(year, rnd)
     return {"payload_version": PAYLOAD_VERSION, "meta": _meta(year, rnd, target), "forecast": forecast_block(target),
             "chaos_point": chaos_point_block(year, rnd, target), "model": block, "targets": race,
             "chaos_index": round(sum(exp[t]["value"] for t in idx), 4),
             "chaos_index_band": {"p10": round(sum(exp[t]["p10"] for t in idx), 4), "p90": round(sum(exp[t]["p90"] for t in idx), 4),
                                  "note": "sums of per-entity p10/p90: a wide, conservative band, not a joint interval"},
             "index_targets": idx, "expected_events": {t: {k: (round(v, 4) if isinstance(v, float) else v) for k, v in e.items()} for t, e in exp.items()},
-            "factors": _factors(year, rnd, race)}
+            "factors": _factors(hist, target, race)}
 
 
 def drivers_payload(year, rnd, run, block) -> dict:
@@ -381,11 +380,12 @@ def circuits_summary() -> dict:
 
 
 def driver_profile(code) -> dict:
-    races = [r for r in H.load_races() if code in r["drivers"]]
+    every = H.load_races()
+    races = [r for r in every if code in r["drivers"]]
     if not races:
         raise NotFound(f"no stored races for driver '{code}'")
     counts = H.Counts()
-    for r in H.load_races():
+    for r in every:
         counts.update(r)
     team, year = races[-1]["drivers"][code]["team"], races[-1]["year"]
     out = {}

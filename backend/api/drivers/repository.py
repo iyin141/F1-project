@@ -196,7 +196,8 @@ def resolve_driver_metadata(identifier: str, year: int | None = None) -> dict | 
             
         # If it's a 3-letter code
         if len(ident) == 3 and ident.isalpha():
-            drv = q.filter(code=ident.upper()).first()
+            # Codes are reused (VER: Vergne, then Verstappen): the driver who raced most recently owns it now.
+            drv = max(q.filter(code=ident.upper()), key=lambda d: max(d.seasons or [0]), default=None)
             if drv:
                 return {"driver_id": drv.driver_id, "code": drv.code}
                 

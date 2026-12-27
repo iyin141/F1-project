@@ -498,6 +498,21 @@ class AnalysisTelemetrySummaryAPIView(APIView):
         analysis_payload = _ensure_payload_meta_checklist(analysis_payload, ['telemetry'], [])
         return analysis_payload
 
+def _stored_unified(data_type, year, round_number, session_name, driver):
+    """A full-session section built from the stored rows, in the extractor's own shape; None when it has to be extracted."""
+    from api.services import persistence as P
+    source = {'weather': (P.get_persisted_weather_data, {'include_per_lap': False}), 'pit_stops': (P.get_persisted_pit_stops_data, {}), 'incidents': (P.get_persisted_incidents_data, {'include_radio': False}), 'positions': (P.get_persisted_positions_data, {'sample_interval': 5}), 'drs': (P.get_persisted_drs_data, {}), 'track_status': (P.get_persisted_track_status_data, {})}.get(data_type)
+    if source is None or (driver and data_type == 'positions'):  # with a driver filter, position gaps are computed for that driver only
+        return None
+    fetch, filters = source
+    rows = (fetch(year, round_number, session_name) or {}).get('data')
+    if not rows:
+        return None
+    extractor = EXTRACTORS_MAP[data_type](None, year, round_number, session_name, driver=driver)
+    if driver and data_type in ('pit_stops', 'drs'):
+        rows = [r for r in rows if str(r.get('driver_code')).upper() == extractor.driver]
+    return extractor._build_response(rows, additional_filters=filters)
+
 class UnifiedFullSessionAPIView(APIView):
     """Query multiple data types from a session simultaneously."""
 
@@ -516,8 +531,10 @@ class UnifiedFullSessionAPIView(APIView):
             invalid_types = [t for t in include_types if t not in EXTRACTORS_MAP]
             if invalid_types:
                 return Response({'error': f'Unknown data types: {invalid_types}. Valid: {list(EXTRACTORS_MAP.keys())}'}, status=400)
+            stored = {t: s for t in include_types if (s := _stored_unified(t, year, round_number, session_name, driver)) is not None}
+            missing = [t for t in include_types if t not in stored]
             try:
-                session = SessionManager.get_session(year, round_number, session_name, required_types=include_types)
+                session = SessionManager.get_session(year, round_number, session_name, required_types=missing) if missing else None
             except Exception as exc:
                 lowered = str(exc).lower()
                 unsupported_markers = ('relevant api is not supported for this session', 'data you are trying to access has not been loaded yet', 'cannot load laps')
@@ -531,9 +548,12 @@ class UnifiedFullSessionAPIView(APIView):
             warnings = []
             for data_type in include_types:
                 try:
-                    extractor_class = EXTRACTORS_MAP[data_type]
-                    extractor = extractor_class(session, year, round_number, session_name, driver=driver)
-                    extracted = extractor.extract()
+                    if data_type in stored:
+                        extracted = stored[data_type]
+                    else:
+                        extractor_class = EXTRACTORS_MAP[data_type]
+                        extractor = extractor_class(session, year, round_number, session_name, driver=driver)
+                        extracted = extractor.extract()
                     try:
                         if data_type == 'weather':
                             extracted = {**extracted, 'data': WeatherRowSerializer(extracted.get('data', []), many=True).data}

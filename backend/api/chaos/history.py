@@ -81,13 +81,16 @@ def outcome_of(r) -> str:
     return "dnf"
 
 
-def race_meta(year, rnd, lookup) -> dict:
+def race_meta(year, rnd, lookup, schedule=None) -> dict:
     """Circuit identity and traits for a race from the stored schedule (works for a race with no results yet).
-    `circuit_matched` is False when the schedule has no such round or no seed circuit matches; both are logged loudly."""
+    `circuit_matched` is False when the schedule has no such round or no seed circuit matches; both are logged loudly.
+    `schedule` is the year's list of races when the caller already has it."""
     from api.models import SeasonSchedule
 
-    sched = SeasonSchedule.objects.filter(year=year).first()
-    race = next((r for r in (sched.payload.get("races", []) if sched else []) if r.get("round") == rnd), {})
+    if schedule is None:
+        sched = SeasonSchedule.objects.filter(year=year).first()
+        schedule = sched.payload.get("races", []) if sched else []
+    race = next((r for r in schedule if r.get("round") == rnd), {})
     loc, name = race.get("location") or "", race.get("name") or ""
     p, how = lookup.match(loc, name)
     if p is None:
@@ -101,22 +104,34 @@ def race_meta(year, rnd, lookup) -> dict:
 
 
 def load_races(up_to=None) -> list[dict]:
-    """Every race with a stored result, ordered. `up_to` = (year, round) inclusive bound."""
-    from api.models import PitStopData, PositionData, RaceResultData, WeatherData
+    """Every race with a stored result, ordered. `up_to` = (year, round) inclusive bound. Tables are read in one query
+    each: endpoints call this on a cache miss, and five queries per race took seconds."""
+    from api.models import PitStopData, PositionData, RaceResultData, SeasonSchedule, WeatherData
 
     from .models import RaceEventLabel
     from .tasks import _rows
 
     lookup, out, smap = circuit_lookup(), [], L.load_status_map()
-    for rr in RaceResultData.objects.filter(session="R").order_by("year", "round_number"):
+    bound = {"year__lte": up_to[0]} if up_to else {}
+
+    def payload_rows(model):
+        return {(y, n): list((p or {}).get("data", [])) for y, n, p in
+                model.objects.filter(session="R", **bound).values_list("year", "round_number", "payload")}
+
+    all_stops, all_weather, labels = payload_rows(PitStopData), payload_rows(WeatherData), defaultdict(list)
+    for e in RaceEventLabel.objects.filter(**bound).values("year", "round_number", "type", "driver", "lap", "end_lap"):
+        labels[(e.pop("year"), e.pop("round_number"))].append(e)
+    schedules = {s.year: s.payload.get("races", []) for s in SeasonSchedule.objects.filter(**bound)}
+    for rr in RaceResultData.objects.filter(session="R", **bound).order_by("year", "round_number"):
         y, n = rr.year, rr.round_number
         if up_to and (y, n) > up_to:
             break
         results = list((rr.payload or {}).get("results", []))
         if not results:
             continue
-        stops = _rows(PitStopData, y, n)
-        ids = driver_ids(results, stops + _rows(PositionData, y, n))
+        stops = all_stops.get((y, n), [])
+        coded = all(r.get("driver_code") for r in results)  # a result row's own code wins, so positions add nothing
+        ids = driver_ids(results, stops if coded else stops + _rows(PositionData, y, n))
         drivers = {}
         for r in results:
             code = ids.get(r.get("driver_number"), f"#{r.get('driver_number')}")
@@ -124,11 +139,10 @@ def load_races(up_to=None) -> list[dict]:
                              "number": r.get("driver_number"), "finish": r.get("position"), "status": r.get("status"),
                              "laps": r.get("laps"), "outcome": outcome_of(r)}
         total = max((r.get("laps") or 0 for r in results), default=0)
-        evs = list(RaceEventLabel.objects.filter(year=y, round_number=n).values("type", "driver", "lap", "end_lap"))
-        w = WeatherData.objects.filter(year=y, round_number=n, session="R").first()
-        out.append({**race_meta(y, n, lookup), "total_laps": total, "drivers": drivers, "stage": "post_race",
+        evs = labels.get((y, n), [])
+        out.append({**race_meta(y, n, lookup, schedules.get(y, [])), "total_laps": total, "drivers": drivers, "stage": "post_race",
                     "grid_source": "race_result", "entry_source": "race_result",
-                    "weather": _weather(list((w.payload or {}).get("data", [])) if w else []),
+                    "weather": _weather(all_weather.get((y, n), [])),
                     "agg": L.aggregate_labels(evs, total, list(drivers)),
                     "events": [e for e in evs if e["type"] in L.NEUTRAL],
                     "incidents": [{"driver": e["driver"], "lap": e["lap"]} for e in evs

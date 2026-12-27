@@ -115,3 +115,18 @@ def test_chaos_audit_passes_on_clean_output_and_names_each_fault(history):
     text = out.getvalue()
     assert "FAIL 2023-04 hash_driver_keys: #27" in text and "FAIL 2023-04 drivers_without_position: #27" in text
     assert "FAIL 2023-09 round_not_in_schedule" in text
+
+
+@pytest.mark.django_db
+def test_load_races_query_count_does_not_grow_with_races(django_assert_max_num_queries):
+    """Endpoints call it on a cache miss: five queries per race made them take 3 to 6 s with 196 races stored."""
+    seed_db(synth_races())
+    from api.chaos import history as H
+    from api.models import RaceResultData
+
+    for rr in RaceResultData.objects.all():
+        for r in rr.payload["results"]:
+            r["driver_code"] = r.get("driver_code") or f"D{r['driver_number']:02d}"
+        rr.save()
+    with django_assert_max_num_queries(12):
+        assert len(H.load_races()) > 12

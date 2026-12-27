@@ -8,6 +8,7 @@ Jolpica, and drops that season's Redis entries so the next request reads the new
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date, datetime, timedelta
 
 import requests
@@ -20,6 +21,7 @@ logger = logging.getLogger(__name__)
 RACE_DONE_AFTER = timedelta(hours=3)  # race start + 3 h: classified results are published by then
 JOLPICA_RESULTS_URL = "https://api.jolpi.ca/ergast/f1/{year}/{round}/results.json?limit=40"
 HEADERS = {"User-Agent": "f1-project/1.0 (Django backend)", "Accept": "application/json"}
+DRIVER_PAUSE_S = 3  # between drivers in refresh_driver_pages: Jolpica answers 429 to sustained bursts
 BAD_STATUS = {"", "nan", "none", "unknown"}
 
 
@@ -115,6 +117,32 @@ def clear_year_cache(year: int) -> int:
         return 0
 
 
+def last_race_done(year: int, now: datetime) -> datetime | None:
+    """When the results of the latest finished race of `year` were due, or None before the first race."""
+    from api.models import SeasonSchedule
+
+    sched = SeasonSchedule.objects.filter(year=year).first()
+    starts = [r.get("session5_date_utc") for r in (sched.payload.get("races", []) if sched else [])]
+    done = [datetime.fromisoformat(s.replace("Z", "+00:00")) + RACE_DONE_AFTER for s in starts if s]
+    return max((d for d in done if d <= now), default=None)
+
+
+def stale_driver_pages(year: int, now: datetime) -> tuple[list[str], list[str]]:
+    """(season codes, career codes) whose stored rows predate the latest race. For a day after a race a row is renewed
+    every 12 h, not once, because Jolpica can publish late and stewards change results."""
+    from api.models import DriverCareer, DriverSeasonBreakdown, F1Driver
+
+    done = last_race_done(year, now)
+    if done is None:
+        return [], []
+    cutoff = min(now - timedelta(hours=12), done + timedelta(hours=24))
+    rows = DriverSeasonBreakdown.objects.filter(year=year)
+    codes = set(rows.values_list("driver_code", flat=True))
+    codes |= {c for c, seasons in F1Driver.objects.values_list("code", "seasons") if c and year in (seasons or [])}
+    return (sorted(rows.filter(updated_at__lt=cutoff).values_list("driver_code", flat=True)),
+            sorted(DriverCareer.objects.filter(driver_code__in=codes, updated_at__lt=cutoff).values_list("driver_code", flat=True)))
+
+
 def refresh_season(year: int, now: datetime | None = None) -> dict:
     from api.management.commands import populate_constructor_standings, populate_schedule, populate_standings
     from api.models import QualifyingResultData, RaceResultData, SeasonSchedule
@@ -156,9 +184,45 @@ def refresh_season(year: int, now: datetime | None = None) -> dict:
         except Exception as exc:  # noqa: BLE001
             logger.warning("event=refresh_results_failed year=%s round=%s error=%s", year, rnd, exc)
 
+    seasons, careers = stale_driver_pages(year, now)
+    report["driver_pages_stale"] = len(seasons) + len(careers)
+    if seasons or careers:
+        refresh_driver_pages.delay(year)
     report["cache_keys_cleared"] = clear_year_cache(year)
     logger.info("event=refresh_current_season %s", report)
     return report
+
+
+@shared_task(name="api.tasks.refresh_driver_pages", max_retries=0, queue="tier5_pagination")
+def refresh_driver_pages(year: int) -> dict:
+    """Renew stale driver season and career rows one after another (about 10 Jolpica requests per driver; its limit is
+    500 an hour). The old rows stay served until replaced, and a failed driver stays stale for the next hourly run."""
+    from api.drivers.services.champions_sync_service import ChampionsSyncService
+    from api.workers.tier1_instant.populate_driver_career import populate_driver_career
+    from api.workers.tier1_instant.populate_driver_season import populate_driver_season
+
+    seasons, careers = stale_driver_pages(year, timezone.now())
+    if careers:
+        ChampionsSyncService().sync_year_champion(year)
+    failed = []
+
+    def done(rate_limited=False):
+        report = {"year": year, "seasons": len(seasons), "careers": len(careers), "failed": failed, "rate_limited": rate_limited}
+        logger.info("event=refresh_driver_pages %s", report)
+        return report
+
+    for fn, key, codes, extra in ((populate_driver_season, "driver_season", seasons, (year,)),
+                                  (populate_driver_career, "driver_career", careers, ())):
+        for code in codes:
+            try:
+                fn(":".join(map(str, (key, code, *extra))), code, *extra)
+            except Exception as exc:  # noqa: BLE001  one driver failing must not stop the others
+                failed.append(f"{key}:{code}")
+                logger.warning("event=refresh_driver_failed key=%s code=%s error=%s", key, code, exc)
+                if getattr(getattr(exc, "response", None), "status_code", None) == 429:
+                    return done(rate_limited=True)  # the next hourly run carries on with the rows still stale
+            time.sleep(DRIVER_PAUSE_S)
+    return done()
 
 
 @shared_task(name="api.tasks.refresh_current_season", max_retries=0, queue="tier1_instant")

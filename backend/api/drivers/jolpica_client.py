@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 
 from api.common.constants import JOLPICA_HEADERS, JOLPICA_TIMEOUT
 
@@ -140,32 +141,31 @@ else:
         return None
 
 
+    def _get_mrdata(url: str) -> dict:
+        """GET a Jolpica URL, waiting out the rate limit (429). Raises on failure: callers store what they get, so a
+        failed request must never look like "no data"."""
+        for attempt in range(4):
+            response = requests.get(url, headers=JOLPICA_HEADERS, timeout=JOLPICA_TIMEOUT)
+            if response.status_code != 429 or attempt == 3:
+                break
+            time.sleep(2 ** attempt)
+        response.raise_for_status()
+        return response.json().get('MRData', {})
+
+
     def fetch_all_driver_results(driver_id: str) -> list:
         """Fetch all race results for a driver, paginating through Jolpica."""
         all_races = []
         offset = 0
         limit = 100
+        base = JOLPICA_DRIVER_RESULTS_URL.format(driver_id=(driver_id or "").lower())
 
         while True:
-            did = (driver_id or "").lower()
-            url = f"{JOLPICA_DRIVER_RESULTS_URL.format(driver_id=did)}?limit={limit}&offset={offset}"
-            try:
-                response = requests.get(url, headers=JOLPICA_HEADERS, timeout=JOLPICA_TIMEOUT)
-                response.raise_for_status()
-                data = response.json().get('MRData', {})
-                total = int(data.get('total', 0))
-                races = data.get('RaceTable', {}).get('Races', [])
-
-                all_races.extend(races)
-
-                if offset + limit >= total:
-                    break
-                offset += limit
-            except Exception as e:
-                logger.error(f"Pagination error at offset {offset} for {driver_id}: {e}")
-                break
-
-        return all_races
+            data = _get_mrdata(f"{base}?limit={limit}&offset={offset}")
+            all_races.extend(data.get('RaceTable', {}).get('Races', []))
+            offset += limit
+            if offset >= int(data.get('total', 0)):
+                return all_races
 
 
     def get_driver_championships(driver_id: str) -> list:
@@ -198,54 +198,18 @@ else:
             return []
 
 
+    def _fetch_season(year: int, driver_id: str, table: str) -> list:
+        url = f"{JOLPICA_SEASON_URL.format(year=year)}drivers/{(driver_id or '').lower()}/{table}.json?limit=100"
+        return _get_mrdata(url).get('RaceTable', {}).get('Races', [])
+
+
     def fetch_season_results(year: int, driver_id: str) -> list:
-        did = (driver_id or "").lower()
-        race_url = f"{JOLPICA_SEASON_URL.format(year=year)}drivers/{did}/results.json?limit=100"
-        try:
-            resp = requests.get(race_url, headers=JOLPICA_HEADERS, timeout=JOLPICA_TIMEOUT)
-            if resp.status_code != 200:
-                logger.debug("Jolpica returned status %s for %s", resp.status_code, race_url)
-                return []
-            race_data = resp.json()
-            races = race_data.get('MRData', {}).get('RaceTable', {}).get('Races', [])
-            if not races:
-                logger.debug("Jolpica returned empty races for %s", race_url)
-            return races
-        except Exception as exc:
-            logger.debug("Error fetching season results for %s: %s", race_url, exc)
-            return []
+        return _fetch_season(year, driver_id, "results")
 
 
     def fetch_season_qualifying(year: int, driver_id: str) -> list:
-        did = (driver_id or "").lower()
-        qual_url = f"{JOLPICA_SEASON_URL.format(year=year)}drivers/{did}/qualifying.json?limit=100"
-        try:
-            resp = requests.get(qual_url, headers=JOLPICA_HEADERS, timeout=JOLPICA_TIMEOUT)
-            if resp.status_code != 200:
-                logger.debug("Jolpica returned status %s for %s", resp.status_code, qual_url)
-                return []
-            qual_data = resp.json()
-            races = qual_data.get('MRData', {}).get('RaceTable', {}).get('Races', [])
-            if not races:
-                logger.debug("Jolpica returned empty qualifying for %s", qual_url)
-            return races
-        except Exception as exc:
-            logger.debug("Error fetching qualifying for %s: %s", qual_url, exc)
-            return []
+        return _fetch_season(year, driver_id, "qualifying")
 
 
     def fetch_season_sprint(year: int, driver_id: str) -> list:
-        did = (driver_id or "").lower()
-        sprint_url = f"{JOLPICA_SEASON_URL.format(year=year)}drivers/{did}/sprint.json?limit=100"
-        try:
-            sprint_resp = requests.get(sprint_url, headers=JOLPICA_HEADERS, timeout=JOLPICA_TIMEOUT)
-            if sprint_resp.status_code == 200:
-                races = sprint_resp.json().get('MRData', {}).get('RaceTable', {}).get('Races', [])
-                if not races:
-                    logger.debug("Jolpica returned empty sprint data for %s", sprint_url)
-                return races
-            else:
-                logger.debug("Jolpica returned status %s for %s", sprint_resp.status_code, sprint_url)
-        except Exception as exc:
-            logger.debug("Error fetching sprint for %s: %s", sprint_url, exc)
-        return []
+        return _fetch_season(year, driver_id, "sprint")
